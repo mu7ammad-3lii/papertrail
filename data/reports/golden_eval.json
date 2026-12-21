@@ -1,0 +1,1658 @@
+{
+  "cases_path": "data/golden_cases.json",
+  "fixtures_dir": "data/fixtures",
+  "generated_at": "2026-12-20T13:00:41.767586Z",
+  "n_cases": 10,
+  "n_statement_passed": 10,
+  "statement_pass_rate": 1.0,
+  "statement_field_accuracy": 1.0,
+  "identity_pass_rate": 1.0,
+  "numeric_grounding_pass_rate": 1.0,
+  "n_checks_total": 60,
+  "n_checks_supported": 60,
+  "memo_audit_pass_rate": 1.0,
+  "citation_completeness": 1.0,
+  "as_of_completeness": 1.0,
+  "pit_pass_rate": 1.0,
+  "n_memos_passed": 10,
+  "n_memos_complete_citations": 10,
+  "n_memos_as_of_ok": 10,
+  "n_pit_passed": 10,
+  "planted_flaw_detection_rate": 1.0,
+  "targets": {
+    "statement_pass_rate": 0.95,
+    "numeric_grounding_pass_rate": 0.99,
+    "memo_audit_pass_rate": 0.99,
+    "citation_completeness": 1.0,
+    "as_of_completeness": 1.0,
+    "pit_pass_rate": 1.0,
+    "planted_flaw_detection_rate": 1.0
+  },
+  "targets_met": true,
+  "targets_not_met": [],
+  "cases": [
+    {
+      "ticker": "NVDA",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "NVDA",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 23,
+        "tags_total": 23,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0001045810-26-000021",
+        "accession_no": "0001045810-26-000021",
+        "period_end": "2026-01-25",
+        "period_start": "2025-01-27",
+        "filed_date": "2026-02-25",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "NVDA",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "NVDA full facts_filed_on_or_before_as_of: 10-K filed 2026-02-25 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "NVDA full filing_matches_pinned_accession: accession 0001045810-26-000021 == pinned 0001045810-26-000021 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "NVDA full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "NVDA full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "NVDA full news_published_on_or_before_as_of: 4 items, newest 2026-12-09 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "NVDA full news_query_respects_as_of: NewsAggregator returned 22 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "NVDA full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "NVDA pit pit_as_of_precedes_later_filing: pit as_of 2026-02-24 < golden filed_date 2026-02-25 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "NVDA pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-26 <= pit as_of 2026-02-24 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "NVDA pit pit_selects_earlier_filing_not_later_one: accession 0001045810-25-000023 (expected 0001045810-25-000023); later golden filing 0001045810-26-000021 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "NVDA pit pit_period_end_filed_date_form_match: period_end 2025-01-26, filed 2025-02-26, form 10-K, as_of_date 2026-02-24 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "NVDA pit pit_facts_match_expected_prior_year: revenue 130,497,000,000 vs expected 130497000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "NVDA pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "NVDA pit pit_prices_truncated_at_as_of: 546 bars, last session 2026-02-24 (<= pit as_of 2026-02-24) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "NVDA pit pit_news_published_on_or_before_as_of: 7 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-24",
+        "pit_accession_no": "0001045810-25-000023",
+        "pit_expected_accession_no": "0001045810-25-000023",
+        "pit_period_end": "2025-01-26",
+        "pit_filed_date": "2025-02-26",
+        "pit_revenue": 130497000000.0,
+        "pit_expected_revenue": 130497000000.0
+      },
+      "memo": {
+        "ticker": "NVDA",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.65
+      },
+      "flaw_stress": {
+        "ticker": "NVDA",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "MSFT",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "MSFT",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 24,
+        "tags_total": 24,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0001193125-26-323660",
+        "accession_no": "0001193125-26-323660",
+        "period_end": "2026-06-30",
+        "period_start": "2025-07-01",
+        "filed_date": "2026-07-29",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "MSFT",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "MSFT full facts_filed_on_or_before_as_of: 10-K filed 2026-07-29 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "MSFT full filing_matches_pinned_accession: accession 0001193125-26-323660 == pinned 0001193125-26-323660 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "MSFT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "MSFT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "MSFT full news_published_on_or_before_as_of: 5 items, newest 2026-12-09 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "MSFT full news_query_respects_as_of: NewsAggregator returned 22 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "MSFT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "MSFT pit pit_as_of_precedes_later_filing: pit as_of 2026-07-28 < golden filed_date 2026-07-29 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "MSFT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-07-30 <= pit as_of 2026-07-28 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "MSFT pit pit_selects_earlier_filing_not_later_one: accession 0000950170-25-100235 (expected 0000950170-25-100235); later golden filing 0001193125-26-323660 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "MSFT pit pit_period_end_filed_date_form_match: period_end 2025-06-30, filed 2025-07-30, form 10-K, as_of_date 2026-07-28 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "MSFT pit pit_facts_match_expected_prior_year: revenue 281,724,000,000 vs expected 281724000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "MSFT pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "MSFT pit pit_prices_truncated_at_as_of: 652 bars, last session 2026-07-28 (<= pit as_of 2026-07-28) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "MSFT pit pit_news_published_on_or_before_as_of: 15 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-07-28",
+        "pit_accession_no": "0000950170-25-100235",
+        "pit_expected_accession_no": "0000950170-25-100235",
+        "pit_period_end": "2025-06-30",
+        "pit_filed_date": "2025-07-30",
+        "pit_revenue": 281724000000.0,
+        "pit_expected_revenue": 281724000000.0
+      },
+      "memo": {
+        "ticker": "MSFT",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.7
+      },
+      "flaw_stress": {
+        "ticker": "MSFT",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "AAPL",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "AAPL",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 23,
+        "tags_total": 23,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0000320193-26-000026",
+        "accession_no": "0000320193-26-000026",
+        "period_end": "2026-09-26",
+        "period_start": "2025-09-28",
+        "filed_date": "2026-11-03",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "AAPL",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "AAPL full facts_filed_on_or_before_as_of: 10-K filed 2026-11-03 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "AAPL full filing_matches_pinned_accession: accession 0000320193-26-000026 == pinned 0000320193-26-000026 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AAPL full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AAPL full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "AAPL full news_published_on_or_before_as_of: 2 items, newest 2026-11-09 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "AAPL full news_query_respects_as_of: NewsAggregator returned 40 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "AAPL full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "AAPL pit pit_as_of_precedes_later_filing: pit as_of 2026-11-02 < golden filed_date 2026-11-03 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "AAPL pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-10-31 <= pit as_of 2026-11-02 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "AAPL pit pit_selects_earlier_filing_not_later_one: accession 0000320193-25-000079 (expected 0000320193-25-000079); later golden filing 0000320193-26-000026 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "AAPL pit pit_period_end_filed_date_form_match: period_end 2025-09-27, filed 2025-10-31, form 10-K, as_of_date 2026-11-02 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "AAPL pit pit_facts_match_expected_prior_year: revenue 416,161,000,000 vs expected 416161000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "AAPL pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AAPL pit pit_prices_truncated_at_as_of: 720 bars, last session 2026-11-02 (<= pit as_of 2026-11-02) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "AAPL pit pit_news_published_on_or_before_as_of: 39 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-11-02",
+        "pit_accession_no": "0000320193-25-000079",
+        "pit_expected_accession_no": "0000320193-25-000079",
+        "pit_period_end": "2025-09-27",
+        "pit_filed_date": "2025-10-31",
+        "pit_revenue": 416161000000.0,
+        "pit_expected_revenue": 416161000000.0
+      },
+      "memo": {
+        "ticker": "AAPL",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "flat",
+        "confidence": 0.55
+      },
+      "flaw_stress": {
+        "ticker": "AAPL",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "GOOGL",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "GOOGL",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 23,
+        "tags_total": 23,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0001652044-26-000018",
+        "accession_no": "0001652044-26-000018",
+        "period_end": "2025-12-31",
+        "period_start": "2025-01-01",
+        "filed_date": "2026-02-05",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "GOOGL",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "GOOGL full facts_filed_on_or_before_as_of: 10-K filed 2026-02-05 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "GOOGL full filing_matches_pinned_accession: accession 0001652044-26-000018 == pinned 0001652044-26-000018 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "GOOGL full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "GOOGL full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "GOOGL full news_published_on_or_before_as_of: 3 items, newest 2026-11-24 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "GOOGL full news_query_respects_as_of: NewsAggregator returned 19 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "GOOGL full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "GOOGL pit pit_as_of_precedes_later_filing: pit as_of 2026-02-04 < golden filed_date 2026-02-05 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "GOOGL pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-05 <= pit as_of 2026-02-04 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "GOOGL pit pit_selects_earlier_filing_not_later_one: accession 0001652044-25-000014 (expected 0001652044-25-000014); later golden filing 0001652044-26-000018 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "GOOGL pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-05, form 10-K, as_of_date 2026-02-04 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "GOOGL pit pit_facts_match_expected_prior_year: revenue 350,018,000,000 vs expected 350018000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "GOOGL pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "GOOGL pit pit_prices_truncated_at_as_of: 533 bars, last session 2026-02-04 (<= pit as_of 2026-02-04) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "GOOGL pit pit_news_published_on_or_before_as_of: 3 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-04",
+        "pit_accession_no": "0001652044-25-000014",
+        "pit_expected_accession_no": "0001652044-25-000014",
+        "pit_period_end": "2024-12-31",
+        "pit_filed_date": "2025-02-05",
+        "pit_revenue": 350018000000.0,
+        "pit_expected_revenue": 350018000000.0
+      },
+      "memo": {
+        "ticker": "GOOGL",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.65
+      },
+      "flaw_stress": {
+        "ticker": "GOOGL",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "AMZN",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "AMZN",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 23,
+        "tags_total": 23,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0001018724-26-000004",
+        "accession_no": "0001018724-26-000004",
+        "period_end": "2025-12-31",
+        "period_start": "2025-01-01",
+        "filed_date": "2026-02-06",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "AMZN",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "AMZN full facts_filed_on_or_before_as_of: 10-K filed 2026-02-06 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "AMZN full filing_matches_pinned_accession: accession 0001018724-26-000004 == pinned 0001018724-26-000004 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AMZN full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AMZN full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "AMZN full news_published_on_or_before_as_of: 2 items, newest 2026-12-04 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "AMZN full news_query_respects_as_of: NewsAggregator returned 25 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "AMZN full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "AMZN pit pit_as_of_precedes_later_filing: pit as_of 2026-02-05 < golden filed_date 2026-02-06 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "AMZN pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-07 <= pit as_of 2026-02-05 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "AMZN pit pit_selects_earlier_filing_not_later_one: accession 0001018724-25-000004 (expected 0001018724-25-000004); later golden filing 0001018724-26-000004 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "AMZN pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-07, form 10-K, as_of_date 2026-02-05 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "AMZN pit pit_facts_match_expected_prior_year: revenue 637,959,000,000 vs expected 637959000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "AMZN pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "AMZN pit pit_prices_truncated_at_as_of: 534 bars, last session 2026-02-05 (<= pit as_of 2026-02-05) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "AMZN pit pit_news_published_on_or_before_as_of: 10 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-05",
+        "pit_accession_no": "0001018724-25-000004",
+        "pit_expected_accession_no": "0001018724-25-000004",
+        "pit_period_end": "2024-12-31",
+        "pit_filed_date": "2025-02-07",
+        "pit_revenue": 637959000000.0,
+        "pit_expected_revenue": 637959000000.0
+      },
+      "memo": {
+        "ticker": "AMZN",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "up",
+        "confidence": 0.8
+      },
+      "flaw_stress": {
+        "ticker": "AMZN",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "JPM",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "JPM",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 15,
+        "tags_total": 15,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0001628280-26-008131",
+        "accession_no": "0001628280-26-008131",
+        "period_end": "2025-12-31",
+        "period_start": "2025-01-01",
+        "filed_date": "2026-02-13",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "JPM",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "JPM full facts_filed_on_or_before_as_of: 10-K filed 2026-02-13 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "JPM full filing_matches_pinned_accession: accession 0001628280-26-008131 == pinned 0001628280-26-008131 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JPM full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JPM full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "JPM full news_published_on_or_before_as_of: 1 items, newest 2026-12-15 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "JPM full news_query_respects_as_of: NewsAggregator returned 1 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "JPM full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "JPM pit pit_as_of_precedes_later_filing: pit as_of 2026-02-12 < golden filed_date 2026-02-13 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "JPM pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-14 <= pit as_of 2026-02-12 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "JPM pit pit_selects_earlier_filing_not_later_one: accession 0000019617-25-000270 (expected 0000019617-25-000270); later golden filing 0001628280-26-008131 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "JPM pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-14, form 10-K, as_of_date 2026-02-12 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "JPM pit pit_facts_match_expected_prior_year: revenue 177,556,000,000 vs expected 177556000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "JPM pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JPM pit pit_prices_truncated_at_as_of: 539 bars, last session 2026-02-12 (<= pit as_of 2026-02-12) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "JPM pit pit_news_published_on_or_before_as_of: 0 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-12",
+        "pit_accession_no": "0000019617-25-000270",
+        "pit_expected_accession_no": "0000019617-25-000270",
+        "pit_period_end": "2024-12-31",
+        "pit_filed_date": "2025-02-14",
+        "pit_revenue": 177556000000.0,
+        "pit_expected_revenue": 177556000000.0
+      },
+      "memo": {
+        "ticker": "JPM",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 6,
+        "citations_valid": 6,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.7
+      },
+      "flaw_stress": {
+        "ticker": "JPM",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "XOM",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "XOM",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 21,
+        "tags_total": 21,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0000034088-26-000045",
+        "accession_no": "0000034088-26-000045",
+        "period_end": "2025-12-31",
+        "period_start": "2025-01-01",
+        "filed_date": "2026-02-18",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "XOM",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "XOM full facts_filed_on_or_before_as_of: 10-K filed 2026-02-18 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "XOM full filing_matches_pinned_accession: accession 0000034088-26-000045 == pinned 0000034088-26-000045 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "XOM full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "XOM full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "XOM full news_published_on_or_before_as_of: 3 items, newest 2026-10-30 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "XOM full news_query_respects_as_of: NewsAggregator returned 64 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "XOM full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "XOM pit pit_as_of_precedes_later_filing: pit as_of 2026-02-17 < golden filed_date 2026-02-18 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "XOM pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-19 <= pit as_of 2026-02-17 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "XOM pit pit_selects_earlier_filing_not_later_one: accession 0000034088-25-000010 (expected 0000034088-25-000010); later golden filing 0000034088-26-000045 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "XOM pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-19, form 10-K, as_of_date 2026-02-17 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "XOM pit pit_facts_match_expected_prior_year: revenue 349,585,000,000 vs expected 349585000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "XOM pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "XOM pit pit_prices_truncated_at_as_of: 541 bars, last session 2026-02-17 (<= pit as_of 2026-02-17) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "XOM pit pit_news_published_on_or_before_as_of: 51 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-17",
+        "pit_accession_no": "0000034088-25-000010",
+        "pit_expected_accession_no": "0000034088-25-000010",
+        "pit_period_end": "2024-12-31",
+        "pit_filed_date": "2025-02-19",
+        "pit_revenue": 349585000000.0,
+        "pit_expected_revenue": 349585000000.0
+      },
+      "memo": {
+        "ticker": "XOM",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.6
+      },
+      "flaw_stress": {
+        "ticker": "XOM",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "JNJ",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "JNJ",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 22,
+        "tags_total": 22,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0000200406-26-000016",
+        "accession_no": "0000200406-26-000016",
+        "period_end": "2025-12-28",
+        "period_start": "2024-12-30",
+        "filed_date": "2026-02-11",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "JNJ",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "JNJ full facts_filed_on_or_before_as_of: 10-K filed 2026-02-11 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "JNJ full filing_matches_pinned_accession: accession 0000200406-26-000016 == pinned 0000200406-26-000016 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JNJ full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JNJ full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "JNJ full news_published_on_or_before_as_of: 4 items, newest 2026-12-14 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "JNJ full news_query_respects_as_of: NewsAggregator returned 42 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "JNJ full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "JNJ pit pit_as_of_precedes_later_filing: pit as_of 2026-02-10 < golden filed_date 2026-02-11 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "JNJ pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-13 <= pit as_of 2026-02-10 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "JNJ pit pit_selects_earlier_filing_not_later_one: accession 0000200406-25-000038 (expected 0000200406-25-000038); later golden filing 0000200406-26-000016 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "JNJ pit pit_period_end_filed_date_form_match: period_end 2024-12-29, filed 2025-02-13, form 10-K, as_of_date 2026-02-10 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "JNJ pit pit_facts_match_expected_prior_year: revenue 88,821,000,000 vs expected 88821000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "JNJ pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "JNJ pit pit_prices_truncated_at_as_of: 537 bars, last session 2026-02-10 (<= pit as_of 2026-02-10) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "JNJ pit pit_news_published_on_or_before_as_of: 32 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-10",
+        "pit_accession_no": "0000200406-25-000038",
+        "pit_expected_accession_no": "0000200406-25-000038",
+        "pit_period_end": "2024-12-29",
+        "pit_filed_date": "2025-02-13",
+        "pit_revenue": 88821000000.0,
+        "pit_expected_revenue": 88821000000.0
+      },
+      "memo": {
+        "ticker": "JNJ",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.6
+      },
+      "flaw_stress": {
+        "ticker": "JNJ",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "WMT",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "WMT",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 25,
+        "tags_total": 25,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0000104169-26-000055",
+        "accession_no": "0000104169-26-000055",
+        "period_end": "2026-01-31",
+        "period_start": "2025-02-01",
+        "filed_date": "2026-03-13",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "WMT",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "WMT full facts_filed_on_or_before_as_of: 10-K filed 2026-03-13 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "WMT full filing_matches_pinned_accession: accession 0000104169-26-000055 == pinned 0000104169-26-000055 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "WMT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "WMT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "WMT full news_published_on_or_before_as_of: 3 items, newest 2026-11-19 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "WMT full news_query_respects_as_of: NewsAggregator returned 21 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "WMT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "WMT pit pit_as_of_precedes_later_filing: pit as_of 2026-03-12 < golden filed_date 2026-03-13 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "WMT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-03-14 <= pit as_of 2026-03-12 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "WMT pit pit_selects_earlier_filing_not_later_one: accession 0000104169-25-000021 (expected 0000104169-25-000021); later golden filing 0000104169-26-000055 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "WMT pit pit_period_end_filed_date_form_match: period_end 2025-01-31, filed 2025-03-14, form 10-K, as_of_date 2026-03-12 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "WMT pit pit_facts_match_expected_prior_year: revenue 674,538,000,000 vs expected 674538000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "WMT pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "WMT pit pit_prices_truncated_at_as_of: 558 bars, last session 2026-03-12 (<= pit as_of 2026-03-12) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "WMT pit pit_news_published_on_or_before_as_of: 12 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-03-12",
+        "pit_accession_no": "0000104169-25-000021",
+        "pit_expected_accession_no": "0000104169-25-000021",
+        "pit_period_end": "2025-01-31",
+        "pit_filed_date": "2025-03-14",
+        "pit_revenue": 674538000000.0,
+        "pit_expected_revenue": 674538000000.0
+      },
+      "memo": {
+        "ticker": "WMT",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "up",
+        "confidence": 0.6
+      },
+      "flaw_stress": {
+        "ticker": "WMT",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    },
+    {
+      "ticker": "CAT",
+      "as_of": "2026-12-20",
+      "statement": {
+        "ticker": "CAT",
+        "passed": true,
+        "fields_matched": 26,
+        "fields_total": 26,
+        "field_mismatches": [],
+        "tags_matched": 24,
+        "tags_total": 24,
+        "tag_mismatches": [],
+        "ratios_matched": 11,
+        "ratios_total": 11,
+        "ratio_mismatches": [],
+        "metadata_mismatches": [],
+        "identities_passed": true,
+        "checks_matched": true,
+        "warnings_matched": true,
+        "missing_fields_matched": true,
+        "expected_accession_no": "0000018230-26-000008",
+        "accession_no": "0000018230-26-000008",
+        "period_end": "2025-12-31",
+        "period_start": "2025-01-01",
+        "filed_date": "2026-02-13",
+        "form_type": "10-K"
+      },
+      "pit": {
+        "ticker": "CAT",
+        "as_of": "2026-12-20",
+        "passed": true,
+        "checks": [
+          {
+            "name": "facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "CAT full facts_filed_on_or_before_as_of: 10-K filed 2026-02-13 <= as_of 2026-12-20 [PASS]"
+          },
+          {
+            "name": "filing_matches_pinned_accession",
+            "passed": true,
+            "detail": "CAT full filing_matches_pinned_accession: accession 0000018230-26-000008 == pinned 0000018230-26-000008 [PASS]"
+          },
+          {
+            "name": "prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "CAT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "benchmark_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "CAT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "CAT full news_published_on_or_before_as_of: 2 items, newest 2026-10-29 (<= as_of 2026-12-20) [PASS]"
+          },
+          {
+            "name": "news_query_respects_as_of",
+            "passed": true,
+            "detail": "CAT full news_query_respects_as_of: NewsAggregator returned 28 items, 0 after as_of [PASS]"
+          },
+          {
+            "name": "packet_as_of_consistent",
+            "passed": true,
+            "detail": "CAT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]"
+          },
+          {
+            "name": "pit_as_of_precedes_later_filing",
+            "passed": true,
+            "detail": "CAT pit pit_as_of_precedes_later_filing: pit as_of 2026-02-12 < golden filed_date 2026-02-13 [PASS]"
+          },
+          {
+            "name": "pit_facts_filed_on_or_before_as_of",
+            "passed": true,
+            "detail": "CAT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-14 <= pit as_of 2026-02-12 [PASS]"
+          },
+          {
+            "name": "pit_selects_earlier_filing_not_later_one",
+            "passed": true,
+            "detail": "CAT pit pit_selects_earlier_filing_not_later_one: accession 0000018230-25-000008 (expected 0000018230-25-000008); later golden filing 0000018230-26-000008 not visible [PASS]"
+          },
+          {
+            "name": "pit_period_end_filed_date_form_match",
+            "passed": true,
+            "detail": "CAT pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-14, form 10-K, as_of_date 2026-02-12 [PASS]"
+          },
+          {
+            "name": "pit_facts_match_expected_prior_year",
+            "passed": true,
+            "detail": "CAT pit pit_facts_match_expected_prior_year: revenue 64,809,000,000 vs expected 64809000000.0; 0 mismatch(es) [PASS]"
+          },
+          {
+            "name": "pit_identities_passed",
+            "passed": true,
+            "detail": "CAT pit pit_identities_passed: identities_passed=True (expected True) [PASS]"
+          },
+          {
+            "name": "pit_prices_truncated_at_as_of",
+            "passed": true,
+            "detail": "CAT pit pit_prices_truncated_at_as_of: 539 bars, last session 2026-02-12 (<= pit as_of 2026-02-12) [PASS]"
+          },
+          {
+            "name": "pit_news_published_on_or_before_as_of",
+            "passed": true,
+            "detail": "CAT pit pit_news_published_on_or_before_as_of: 19 items returned, 0 after pit as_of [PASS]"
+          }
+        ],
+        "pit_as_of": "2026-02-12",
+        "pit_accession_no": "0000018230-25-000008",
+        "pit_expected_accession_no": "0000018230-25-000008",
+        "pit_period_end": "2024-12-31",
+        "pit_filed_date": "2025-02-14",
+        "pit_revenue": 64809000000.0,
+        "pit_expected_revenue": 64809000000.0
+      },
+      "memo": {
+        "ticker": "CAT",
+        "passed": true,
+        "audit_passed": true,
+        "pass_rate": 1.0,
+        "total_checked": 6,
+        "n_supported": 6,
+        "audit_attempts": 1,
+        "ungrounded_numbers": [],
+        "invalid_citations": [],
+        "uncited_metrics": [],
+        "missing_citations": false,
+        "citations_total": 8,
+        "citations_valid": 8,
+        "citation_complete": true,
+        "as_of_ok": true,
+        "as_of_issues": [],
+        "direction": "down",
+        "confidence": 0.65
+      },
+      "flaw_stress": {
+        "ticker": "CAT",
+        "detected": true,
+        "audit_passed": false,
+        "pass_rate": 0.7142857142857143,
+        "ungrounded_numbers": [
+          "12.34%"
+        ]
+      }
+    }
+  ],
+  "replay_log": [
+    "NVDA full facts_filed_on_or_before_as_of: 10-K filed 2026-02-25 <= as_of 2026-12-20 [PASS]",
+    "NVDA full filing_matches_pinned_accession: accession 0001045810-26-000021 == pinned 0001045810-26-000021 [PASS]",
+    "NVDA full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "NVDA full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "NVDA full news_published_on_or_before_as_of: 4 items, newest 2026-12-09 (<= as_of 2026-12-20) [PASS]",
+    "NVDA full news_query_respects_as_of: NewsAggregator returned 22 items, 0 after as_of [PASS]",
+    "NVDA full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "NVDA pit pit_as_of_precedes_later_filing: pit as_of 2026-02-24 < golden filed_date 2026-02-25 [PASS]",
+    "NVDA pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-26 <= pit as_of 2026-02-24 [PASS]",
+    "NVDA pit pit_selects_earlier_filing_not_later_one: accession 0001045810-25-000023 (expected 0001045810-25-000023); later golden filing 0001045810-26-000021 not visible [PASS]",
+    "NVDA pit pit_period_end_filed_date_form_match: period_end 2025-01-26, filed 2025-02-26, form 10-K, as_of_date 2026-02-24 [PASS]",
+    "NVDA pit pit_facts_match_expected_prior_year: revenue 130,497,000,000 vs expected 130497000000.0; 0 mismatch(es) [PASS]",
+    "NVDA pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "NVDA pit pit_prices_truncated_at_as_of: 546 bars, last session 2026-02-24 (<= pit as_of 2026-02-24) [PASS]",
+    "NVDA pit pit_news_published_on_or_before_as_of: 7 items returned, 0 after pit as_of [PASS]",
+    "NVDA statement-extraction: 26/26 fields, 23/23 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "MSFT full facts_filed_on_or_before_as_of: 10-K filed 2026-07-29 <= as_of 2026-12-20 [PASS]",
+    "MSFT full filing_matches_pinned_accession: accession 0001193125-26-323660 == pinned 0001193125-26-323660 [PASS]",
+    "MSFT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "MSFT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "MSFT full news_published_on_or_before_as_of: 5 items, newest 2026-12-09 (<= as_of 2026-12-20) [PASS]",
+    "MSFT full news_query_respects_as_of: NewsAggregator returned 22 items, 0 after as_of [PASS]",
+    "MSFT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "MSFT pit pit_as_of_precedes_later_filing: pit as_of 2026-07-28 < golden filed_date 2026-07-29 [PASS]",
+    "MSFT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-07-30 <= pit as_of 2026-07-28 [PASS]",
+    "MSFT pit pit_selects_earlier_filing_not_later_one: accession 0000950170-25-100235 (expected 0000950170-25-100235); later golden filing 0001193125-26-323660 not visible [PASS]",
+    "MSFT pit pit_period_end_filed_date_form_match: period_end 2025-06-30, filed 2025-07-30, form 10-K, as_of_date 2026-07-28 [PASS]",
+    "MSFT pit pit_facts_match_expected_prior_year: revenue 281,724,000,000 vs expected 281724000000.0; 0 mismatch(es) [PASS]",
+    "MSFT pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "MSFT pit pit_prices_truncated_at_as_of: 652 bars, last session 2026-07-28 (<= pit as_of 2026-07-28) [PASS]",
+    "MSFT pit pit_news_published_on_or_before_as_of: 15 items returned, 0 after pit as_of [PASS]",
+    "MSFT statement-extraction: 26/26 fields, 24/24 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "AAPL full facts_filed_on_or_before_as_of: 10-K filed 2026-11-03 <= as_of 2026-12-20 [PASS]",
+    "AAPL full filing_matches_pinned_accession: accession 0000320193-26-000026 == pinned 0000320193-26-000026 [PASS]",
+    "AAPL full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "AAPL full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "AAPL full news_published_on_or_before_as_of: 2 items, newest 2026-11-09 (<= as_of 2026-12-20) [PASS]",
+    "AAPL full news_query_respects_as_of: NewsAggregator returned 40 items, 0 after as_of [PASS]",
+    "AAPL full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "AAPL pit pit_as_of_precedes_later_filing: pit as_of 2026-11-02 < golden filed_date 2026-11-03 [PASS]",
+    "AAPL pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-10-31 <= pit as_of 2026-11-02 [PASS]",
+    "AAPL pit pit_selects_earlier_filing_not_later_one: accession 0000320193-25-000079 (expected 0000320193-25-000079); later golden filing 0000320193-26-000026 not visible [PASS]",
+    "AAPL pit pit_period_end_filed_date_form_match: period_end 2025-09-27, filed 2025-10-31, form 10-K, as_of_date 2026-11-02 [PASS]",
+    "AAPL pit pit_facts_match_expected_prior_year: revenue 416,161,000,000 vs expected 416161000000.0; 0 mismatch(es) [PASS]",
+    "AAPL pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "AAPL pit pit_prices_truncated_at_as_of: 720 bars, last session 2026-11-02 (<= pit as_of 2026-11-02) [PASS]",
+    "AAPL pit pit_news_published_on_or_before_as_of: 39 items returned, 0 after pit as_of [PASS]",
+    "AAPL statement-extraction: 26/26 fields, 23/23 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "GOOGL full facts_filed_on_or_before_as_of: 10-K filed 2026-02-05 <= as_of 2026-12-20 [PASS]",
+    "GOOGL full filing_matches_pinned_accession: accession 0001652044-26-000018 == pinned 0001652044-26-000018 [PASS]",
+    "GOOGL full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "GOOGL full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "GOOGL full news_published_on_or_before_as_of: 3 items, newest 2026-11-24 (<= as_of 2026-12-20) [PASS]",
+    "GOOGL full news_query_respects_as_of: NewsAggregator returned 19 items, 0 after as_of [PASS]",
+    "GOOGL full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "GOOGL pit pit_as_of_precedes_later_filing: pit as_of 2026-02-04 < golden filed_date 2026-02-05 [PASS]",
+    "GOOGL pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-05 <= pit as_of 2026-02-04 [PASS]",
+    "GOOGL pit pit_selects_earlier_filing_not_later_one: accession 0001652044-25-000014 (expected 0001652044-25-000014); later golden filing 0001652044-26-000018 not visible [PASS]",
+    "GOOGL pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-05, form 10-K, as_of_date 2026-02-04 [PASS]",
+    "GOOGL pit pit_facts_match_expected_prior_year: revenue 350,018,000,000 vs expected 350018000000.0; 0 mismatch(es) [PASS]",
+    "GOOGL pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "GOOGL pit pit_prices_truncated_at_as_of: 533 bars, last session 2026-02-04 (<= pit as_of 2026-02-04) [PASS]",
+    "GOOGL pit pit_news_published_on_or_before_as_of: 3 items returned, 0 after pit as_of [PASS]",
+    "GOOGL statement-extraction: 26/26 fields, 23/23 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "AMZN full facts_filed_on_or_before_as_of: 10-K filed 2026-02-06 <= as_of 2026-12-20 [PASS]",
+    "AMZN full filing_matches_pinned_accession: accession 0001018724-26-000004 == pinned 0001018724-26-000004 [PASS]",
+    "AMZN full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "AMZN full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "AMZN full news_published_on_or_before_as_of: 2 items, newest 2026-12-04 (<= as_of 2026-12-20) [PASS]",
+    "AMZN full news_query_respects_as_of: NewsAggregator returned 25 items, 0 after as_of [PASS]",
+    "AMZN full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "AMZN pit pit_as_of_precedes_later_filing: pit as_of 2026-02-05 < golden filed_date 2026-02-06 [PASS]",
+    "AMZN pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-07 <= pit as_of 2026-02-05 [PASS]",
+    "AMZN pit pit_selects_earlier_filing_not_later_one: accession 0001018724-25-000004 (expected 0001018724-25-000004); later golden filing 0001018724-26-000004 not visible [PASS]",
+    "AMZN pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-07, form 10-K, as_of_date 2026-02-05 [PASS]",
+    "AMZN pit pit_facts_match_expected_prior_year: revenue 637,959,000,000 vs expected 637959000000.0; 0 mismatch(es) [PASS]",
+    "AMZN pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "AMZN pit pit_prices_truncated_at_as_of: 534 bars, last session 2026-02-05 (<= pit as_of 2026-02-05) [PASS]",
+    "AMZN pit pit_news_published_on_or_before_as_of: 10 items returned, 0 after pit as_of [PASS]",
+    "AMZN statement-extraction: 26/26 fields, 23/23 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "JPM full facts_filed_on_or_before_as_of: 10-K filed 2026-02-13 <= as_of 2026-12-20 [PASS]",
+    "JPM full filing_matches_pinned_accession: accession 0001628280-26-008131 == pinned 0001628280-26-008131 [PASS]",
+    "JPM full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "JPM full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "JPM full news_published_on_or_before_as_of: 1 items, newest 2026-12-15 (<= as_of 2026-12-20) [PASS]",
+    "JPM full news_query_respects_as_of: NewsAggregator returned 1 items, 0 after as_of [PASS]",
+    "JPM full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "JPM pit pit_as_of_precedes_later_filing: pit as_of 2026-02-12 < golden filed_date 2026-02-13 [PASS]",
+    "JPM pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-14 <= pit as_of 2026-02-12 [PASS]",
+    "JPM pit pit_selects_earlier_filing_not_later_one: accession 0000019617-25-000270 (expected 0000019617-25-000270); later golden filing 0001628280-26-008131 not visible [PASS]",
+    "JPM pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-14, form 10-K, as_of_date 2026-02-12 [PASS]",
+    "JPM pit pit_facts_match_expected_prior_year: revenue 177,556,000,000 vs expected 177556000000.0; 0 mismatch(es) [PASS]",
+    "JPM pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "JPM pit pit_prices_truncated_at_as_of: 539 bars, last session 2026-02-12 (<= pit as_of 2026-02-12) [PASS]",
+    "JPM pit pit_news_published_on_or_before_as_of: 0 items returned, 0 after pit as_of [PASS]",
+    "JPM statement-extraction: 26/26 fields, 15/15 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "XOM full facts_filed_on_or_before_as_of: 10-K filed 2026-02-18 <= as_of 2026-12-20 [PASS]",
+    "XOM full filing_matches_pinned_accession: accession 0000034088-26-000045 == pinned 0000034088-26-000045 [PASS]",
+    "XOM full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "XOM full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "XOM full news_published_on_or_before_as_of: 3 items, newest 2026-10-30 (<= as_of 2026-12-20) [PASS]",
+    "XOM full news_query_respects_as_of: NewsAggregator returned 64 items, 0 after as_of [PASS]",
+    "XOM full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "XOM pit pit_as_of_precedes_later_filing: pit as_of 2026-02-17 < golden filed_date 2026-02-18 [PASS]",
+    "XOM pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-19 <= pit as_of 2026-02-17 [PASS]",
+    "XOM pit pit_selects_earlier_filing_not_later_one: accession 0000034088-25-000010 (expected 0000034088-25-000010); later golden filing 0000034088-26-000045 not visible [PASS]",
+    "XOM pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-19, form 10-K, as_of_date 2026-02-17 [PASS]",
+    "XOM pit pit_facts_match_expected_prior_year: revenue 349,585,000,000 vs expected 349585000000.0; 0 mismatch(es) [PASS]",
+    "XOM pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "XOM pit pit_prices_truncated_at_as_of: 541 bars, last session 2026-02-17 (<= pit as_of 2026-02-17) [PASS]",
+    "XOM pit pit_news_published_on_or_before_as_of: 51 items returned, 0 after pit as_of [PASS]",
+    "XOM statement-extraction: 26/26 fields, 21/21 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "JNJ full facts_filed_on_or_before_as_of: 10-K filed 2026-02-11 <= as_of 2026-12-20 [PASS]",
+    "JNJ full filing_matches_pinned_accession: accession 0000200406-26-000016 == pinned 0000200406-26-000016 [PASS]",
+    "JNJ full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "JNJ full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "JNJ full news_published_on_or_before_as_of: 4 items, newest 2026-12-14 (<= as_of 2026-12-20) [PASS]",
+    "JNJ full news_query_respects_as_of: NewsAggregator returned 42 items, 0 after as_of [PASS]",
+    "JNJ full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "JNJ pit pit_as_of_precedes_later_filing: pit as_of 2026-02-10 < golden filed_date 2026-02-11 [PASS]",
+    "JNJ pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-13 <= pit as_of 2026-02-10 [PASS]",
+    "JNJ pit pit_selects_earlier_filing_not_later_one: accession 0000200406-25-000038 (expected 0000200406-25-000038); later golden filing 0000200406-26-000016 not visible [PASS]",
+    "JNJ pit pit_period_end_filed_date_form_match: period_end 2024-12-29, filed 2025-02-13, form 10-K, as_of_date 2026-02-10 [PASS]",
+    "JNJ pit pit_facts_match_expected_prior_year: revenue 88,821,000,000 vs expected 88821000000.0; 0 mismatch(es) [PASS]",
+    "JNJ pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "JNJ pit pit_prices_truncated_at_as_of: 537 bars, last session 2026-02-10 (<= pit as_of 2026-02-10) [PASS]",
+    "JNJ pit pit_news_published_on_or_before_as_of: 32 items returned, 0 after pit as_of [PASS]",
+    "JNJ statement-extraction: 26/26 fields, 22/22 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "WMT full facts_filed_on_or_before_as_of: 10-K filed 2026-03-13 <= as_of 2026-12-20 [PASS]",
+    "WMT full filing_matches_pinned_accession: accession 0000104169-26-000055 == pinned 0000104169-26-000055 [PASS]",
+    "WMT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "WMT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "WMT full news_published_on_or_before_as_of: 3 items, newest 2026-11-19 (<= as_of 2026-12-20) [PASS]",
+    "WMT full news_query_respects_as_of: NewsAggregator returned 21 items, 0 after as_of [PASS]",
+    "WMT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "WMT pit pit_as_of_precedes_later_filing: pit as_of 2026-03-12 < golden filed_date 2026-03-13 [PASS]",
+    "WMT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-03-14 <= pit as_of 2026-03-12 [PASS]",
+    "WMT pit pit_selects_earlier_filing_not_later_one: accession 0000104169-25-000021 (expected 0000104169-25-000021); later golden filing 0000104169-26-000055 not visible [PASS]",
+    "WMT pit pit_period_end_filed_date_form_match: period_end 2025-01-31, filed 2025-03-14, form 10-K, as_of_date 2026-03-12 [PASS]",
+    "WMT pit pit_facts_match_expected_prior_year: revenue 674,538,000,000 vs expected 674538000000.0; 0 mismatch(es) [PASS]",
+    "WMT pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "WMT pit pit_prices_truncated_at_as_of: 558 bars, last session 2026-03-12 (<= pit as_of 2026-03-12) [PASS]",
+    "WMT pit pit_news_published_on_or_before_as_of: 12 items returned, 0 after pit as_of [PASS]",
+    "WMT statement-extraction: 26/26 fields, 25/25 tags, 11/11 ratios, identities_passed=True [PASS]",
+    "CAT full facts_filed_on_or_before_as_of: 10-K filed 2026-02-13 <= as_of 2026-12-20 [PASS]",
+    "CAT full filing_matches_pinned_accession: accession 0000018230-26-000008 == pinned 0000018230-26-000008 [PASS]",
+    "CAT full prices_truncated_at_as_of: 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "CAT full benchmark_prices_truncated_at_as_of: SPY 753 bars, last session 2026-12-18 (<= as_of 2026-12-20) [PASS]",
+    "CAT full news_published_on_or_before_as_of: 2 items, newest 2026-10-29 (<= as_of 2026-12-20) [PASS]",
+    "CAT full news_query_respects_as_of: NewsAggregator returned 28 items, 0 after as_of [PASS]",
+    "CAT full packet_as_of_consistent: packet.as_of_date=2026-12-20, statement.as_of_date=2026-12-20 [PASS]",
+    "CAT pit pit_as_of_precedes_later_filing: pit as_of 2026-02-12 < golden filed_date 2026-02-13 [PASS]",
+    "CAT pit pit_facts_filed_on_or_before_as_of: 10-K filed 2025-02-14 <= pit as_of 2026-02-12 [PASS]",
+    "CAT pit pit_selects_earlier_filing_not_later_one: accession 0000018230-25-000008 (expected 0000018230-25-000008); later golden filing 0000018230-26-000008 not visible [PASS]",
+    "CAT pit pit_period_end_filed_date_form_match: period_end 2024-12-31, filed 2025-02-14, form 10-K, as_of_date 2026-02-12 [PASS]",
+    "CAT pit pit_facts_match_expected_prior_year: revenue 64,809,000,000 vs expected 64809000000.0; 0 mismatch(es) [PASS]",
+    "CAT pit pit_identities_passed: identities_passed=True (expected True) [PASS]",
+    "CAT pit pit_prices_truncated_at_as_of: 539 bars, last session 2026-02-12 (<= pit as_of 2026-02-12) [PASS]",
+    "CAT pit pit_news_published_on_or_before_as_of: 19 items returned, 0 after pit as_of [PASS]",
+    "CAT statement-extraction: 26/26 fields, 24/24 tags, 11/11 ratios, identities_passed=True [PASS]"
+  ],
+  "note": "Offline deterministic replay with the stub LLM: validates the harness (ingestion, engines, graph, auditor, memo consistency), not live-model quality and not alpha. Predictions and memos are for research evaluation only and are not investment advice."
+}

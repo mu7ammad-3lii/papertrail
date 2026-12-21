@@ -1,0 +1,146 @@
+=== EDGAR fundamentals as_of=2026-12-20 ===
+
+NVDA: period_end=2026-01-25 start=2025-01-27 filed=2026-02-25 form=10-K
+  accn=0001045810-26-000021  ends=['2026-01-25', '2025-01-26', '2024-01-28', '2023-01-29']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['noncontrolling_interest', 'temporary_equity', 'fx_effect_on_cash']
+  revenue=215.938B gross=153.463B op=130.387B ebitda=133.230B ni=120.067B
+  ocf=102.718B capex=6.042B fcf=96.676B assets=206.803B liab=49.510B equity=157.293B nci=None temp=None debt=8.468B
+  cash_begin=8.589B cash_end=10.605B cfo=102.718B cfi=-52.228B cff=-48.474B fx=None
+  ratios: current=3.905, quick=3.240, D/E=0.054, ND/EBITDA=-0.016, GM=0.711, OM=0.604, NM=0.556, ROE=1.015, OCF/NI=0.856
+  tags: revenue=Revenues | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquireProductiveAssets | rev_fallback_used=Revenues
+
+MSFT: period_end=2026-06-30 start=2025-07-01 filed=2026-07-29 form=10-K
+  accn=0001193125-26-323660  ends=['2026-06-30', '2025-06-30', '2024-06-30', '2023-06-30']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['noncontrolling_interest', 'temporary_equity']
+  revenue=331.839B gross=225.465B op=155.237B ebitda=194.237B ni=133.749B
+  ocf=182.935B capex=115.948B fcf=66.987B assets=758.376B liab=315.989B equity=442.387B nci=None temp=None debt=40.294B
+  cash_begin=30.242B cash_end=20.935B cfo=182.935B cfi=-139.500B cff=-52.546B fx=-0.196B
+  ratios: current=1.230, quick=1.222, D/E=0.091, ND/EBITDA=0.100, GM=0.679, OM=0.468, NM=0.403, ROE=0.340, OCF/NI=1.368
+  tags: revenue=RevenueFromContractWithCustomerExcludingAssessedTax | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=Depreciation+AmortizationOfIntangibleAssets | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=RevenueFromContractWithCustomerExcludingAssessedTax
+
+AAPL: period_end=2026-09-26 start=2025-09-28 filed=2026-11-03 form=10-K
+  accn=0000320193-26-000026  ends=['2026-09-26', '2025-09-27', '2024-09-28', '2023-09-30']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['noncontrolling_interest', 'temporary_equity', 'fx_effect_on_cash']
+  revenue=478.834B gross=233.602B op=158.063B ebitda=171.486B ni=132.175B
+  ocf=145.097B capex=9.041B fcf=136.056B assets=404.548B liab=292.455B equity=112.093B nci=None temp=None debt=78.114B
+  cash_begin=35.934B cash_end=36.305B cfo=145.097B cfi=-17.280B cff=-127.446B fx=None
+  ratios: current=1.023, quick=0.938, D/E=0.697, ND/EBITDA=0.244, GM=0.488, OM=0.330, NM=0.276, ROE=1.423, OCF/NI=1.098
+  tags: revenue=RevenueFromContractWithCustomerExcludingAssessedTax | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=RevenueFromContractWithCustomerExcludingAssessedTax
+
+GOOGL: period_end=2025-12-31 start=2025-01-01 filed=2026-10-29 form=10-Q
+  accn=0001652044-26-000084  ends=['2025-12-31', '2024-12-31', '2023-12-31', '2022-12-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit', 'noncontrolling_interest', 'temporary_equity']
+  revenue=402.836B gross=None op=129.039B ebitda=150.175B ni=132.170B
+  ocf=164.713B capex=91.447B fcf=73.266B assets=595.281B liab=180.016B equity=415.265B nci=None temp=None debt=49.085B
+  cash_begin=23.466B cash_end=30.708B cfo=164.713B cfi=-120.291B cff=-37.388B fx=0.208B
+  ratios: current=2.005, quick=1.982, D/E=0.118, ND/EBITDA=0.122, GM=None, OM=0.320, NM=0.328, ROE=0.357, OCF/NI=1.246
+  tags: revenue=Revenues | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=Depreciation | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=Revenues
+
+AMZN: period_end=2025-12-31 start=2025-01-01 filed=2026-02-06 form=10-K
+  accn=0001018724-26-000004  ends=['2025-12-31', '2024-12-31', '2023-12-31', '2022-12-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit', 'noncontrolling_interest', 'temporary_equity']
+  revenue=716.924B gross=None op=79.975B ebitda=145.731B ni=77.670B
+  ocf=139.514B capex=131.819B fcf=7.695B assets=818.042B liab=406.977B equity=411.065B nci=None temp=None debt=69.291B
+  cash_begin=82.312B cash_end=90.106B cfo=139.514B cfi=-142.545B cff=9.661B fx=1.164B
+  ratios: current=1.051, quick=0.875, D/E=0.169, ND/EBITDA=-0.120, GM=None, OM=0.112, NM=0.108, ROE=0.223, OCF/NI=1.796
+  tags: revenue=RevenueFromContractWithCustomerExcludingAssessedTax | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt+ShortTermBorrowings | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquireProductiveAssets | rev_fallback_used=RevenueFromContractWithCustomerExcludingAssessedTax
+
+JPM: period_end=2025-12-31 start=2025-01-01 filed=2026-02-13 form=10-K
+  accn=0001628280-26-008131  ends=['2025-12-31', '2024-12-31', '2023-12-31', '2022-12-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit', 'operating_income', 'capex', 'current_assets', 'inventory', 'receivables', 'current_liabilities', 'noncontrolling_interest', 'temporary_equity']
+  revenue=182.447B gross=None op=None ebitda=None ni=57.048B
+  ocf=-147.782B capex=None fcf=None assets=4,424.900B liab=4,062.462B equity=362.438B nci=None temp=None debt=499.982B
+  cash_begin=469.317B cash_end=343.338B cfo=-147.782B cfi=-265.565B cff=269.533B fx=17.835B
+  ratios: current=None, quick=None, D/E=1.379, ND/EBITDA=None, GM=None, OM=None, NM=0.313, ROE=0.161, OCF/NI=-2.590
+  tags: revenue=Revenues | ebitda=None | debt=LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities+ShortTermBorrowings | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=DepreciationAmortizationAndAccretionNet | capex=None | rev_fallback_used=Revenues
+
+XOM: period_end=2025-12-31 start=2025-01-01 filed=2026-02-18 form=10-K
+  accn=0000034088-26-000045  ends=['2025-12-31', '2024-12-31', '2023-12-31', '2022-12-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit', 'operating_income', 'inventory', 'temporary_equity']
+  revenue=332.238B gross=None op=None ebitda=None ni=28.844B
+  ocf=51.970B capex=28.358B fcf=23.612B assets=448.980B liab=182.354B equity=259.386B nci=7.240B temp=None debt=34.241B
+  cash_begin=23.187B cash_end=10.681B cfo=51.970B cfi=-25.927B cff=-39.081B fx=0.532B
+  ratios: current=1.153, quick=1.153, D/E=0.128, ND/EBITDA=None, GM=None, OM=None, NM=0.087, ROE=0.107, OCF/NI=1.802
+  tags: revenue=Revenues | ebitda=None | debt=LongTermDebtAndCapitalLeaseObligations | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=MinorityInterest | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=Revenues
+
+JNJ: period_end=2025-12-28 start=2024-12-30 filed=2026-10-21 form=10-Q
+  accn=0000200406-26-000197  ends=['2025-12-28', '2024-12-29', '2023-12-31', '2023-01-01']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['operating_income', 'noncontrolling_interest', 'temporary_equity']
+  revenue=94.193B gross=63.937B op=None ebitda=None ni=26.804B
+  ocf=24.530B capex=4.832B fcf=19.698B assets=199.210B liab=117.666B equity=81.544B nci=None temp=None debt=49.933B
+  cash_begin=24.105B cash_end=19.709B cfo=24.530B cfi=-23.588B cff=-5.539B fx=0.201B
+  ratios: current=1.028, quick=0.765, D/E=0.612, ND/EBITDA=None, GM=0.679, OM=None, NM=0.285, ROE=0.350, OCF/NI=0.915
+  tags: revenue=RevenueFromContractWithCustomerExcludingAssessedTax | ebitda=None | debt=LongTermDebt+ShortTermBorrowings | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=None | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=RevenueFromContractWithCustomerExcludingAssessedTax
+
+WMT: period_end=2026-01-31 start=2025-02-01 filed=2026-03-13 form=10-K
+  accn=0000104169-26-000055  ends=['2026-01-31', '2025-01-31', '2024-01-31', '2023-01-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit']
+  revenue=706.413B gross=None op=29.825B ebitda=44.028B ni=21.893B
+  ocf=41.565B capex=26.642B fcf=14.923B assets=284.668B liab=178.488B equity=99.617B nci=6.270B temp=0.293B debt=44.762B
+  cash_begin=9.536B cash_end=11.321B cfo=41.565B cfi=-26.350B cff=-13.553B fx=0.123B
+  ratios: current=0.790, quick=0.242, D/E=0.422, ND/EBITDA=0.773, GM=None, OM=0.042, NM=0.031, ROE=0.215, OCF/NI=1.899
+  tags: revenue=RevenueFromContractWithCustomerExcludingAssessedTax | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebt+ShortTermBorrowings | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=RedeemableNoncontrollingInterestEquityCarryingAmount | nci=MinorityInterest | da=DepreciationAmortizationAndAccretionNet | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=RevenueFromContractWithCustomerExcludingAssessedTax
+
+CAT: period_end=2025-12-31 start=2025-01-01 filed=2026-02-13 form=10-K
+  accn=0000018230-26-000008  ends=['2025-12-31', '2024-12-31', '2023-12-31', '2022-12-31']
+  identity_ok=True  bs_diff=0.00M  cf_diff=0.00M
+  passed=['balance_sheet_identity', 'cash_flow_identity', 'free_cash_flow_consistency', 'unit_scale_plausible', 'sign_sanity', 'temporal_sanity', 'no_restatement_conflict']
+  missing=['gross_profit', 'temporary_equity']
+  revenue=67.589B gross=None op=11.151B ebitda=13.413B ni=8.882B
+  ocf=11.739B capex=2.821B fcf=8.918B assets=98.585B liab=77.267B equity=21.318B nci=0.000B temp=None debt=36.210B
+  cash_begin=6.896B cash_end=9.986B cfo=11.739B cfi=-4.707B cff=-3.899B fx=-0.043B
+  ratios: current=1.436, quick=0.940, D/E=1.699, ND/EBITDA=1.956, GM=None, OM=0.165, NM=0.131, ROE=0.435, OCF/NI=1.322
+  tags: revenue=Revenues | ebitda=derived:operating_income+depreciation_and_amortization | debt=LongTermDebtNoncurrent+ShortTermBorrowings | cash_end=CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents | temp_eq=None | nci=MinorityInterest | da=DepreciationDepletionAndAmortization | capex=PaymentsToAcquirePropertyPlantAndEquipment | rev_fallback_used=Revenues
+
+=== identity checks passed: 10/10 ===
+
+=== Market data ===
+NVDA: 753 bars  2023-12-19 .. 2026-12-18  last_close=141.22
+MSFT: 753 bars  2023-12-19 .. 2026-12-18  last_close=452.15
+AAPL: 753 bars  2023-12-19 .. 2026-12-18  last_close=337.76
+GOOGL: 753 bars  2023-12-19 .. 2026-12-18  last_close=282.49
+AMZN: 753 bars  2023-12-19 .. 2026-12-18  last_close=264.38
+JPM: 753 bars  2023-12-19 .. 2026-12-18  last_close=304.23
+XOM: 753 bars  2023-12-19 .. 2026-12-18  last_close=154.31
+JNJ: 753 bars  2023-12-19 .. 2026-12-18  last_close=254.11
+WMT: 753 bars  2023-12-19 .. 2026-12-18  last_close=121.78
+CAT: 753 bars  2023-12-19 .. 2026-12-18  last_close=571.11
+SPY: 753 bars  2023-12-19 .. 2026-12-18  last_close=727.39
+
+=== Recent 8-K filings (first 15 per ticker) ===
+NVDA: 15 8-K items since 2024
+   2026-12-09 [medium] 8-K: Item 5.02 Departure/Election of Directors or Principal Officers
+   2026-11-23 [medium] 8-K: Item 5.02 Departure/Election of Directors or Principal Officers; Item 9.01 Financial 
+   2026-11-17 [high] 8-K: Item 2.02 Results of Operations and Financial Condition (earnings); Item 9.01 Financi
+   2026-11-12 [medium] 8-K: Item 5.02 Departure/Election of Directors or Principal Officers; Item 9.01 Financial 
+   2026-09-03 [low] 8-K: Item 8.01 Other Events
+MSFT: 15 8-K items since 2024
+   2026-12-09 [medium] 8-K: Other event
+   2026-11-05 [medium] 8-K: Item 5.02 Departure/Election of Directors or Principal Officers
+   2026-11-04 [low] 8-K: Item 8.01 Other Events; Item 9.01 Financial Statements and Exhibits
+   2026-10-28 [low] 8-K: Item 8.01 Other Events; Item 9.01 Financial Statements and Exhibits
+   2026-10-28 [high] 8-K: Item 2.02 Results of Operations and Financial Condition (earnings); Item 9.01 Financi
+AAPL: 15 8-K items since 2024
+   2026-11-09 [low] 8-K: Item 8.01 Other Events; Item 9.01 Financial Statements and Exhibits
+   2026-11-02 [high] 8-K: Item 2.02 Results of Operations and Financial Condition (earnings); Item 9.01 Financi
+   2026-09-01 [medium] 8-K: Item 5.02 Departure/Election of Directors or Principal Officers
+   2026-07-30 [high] 8-K: Item 2.02 Results of Operations and Financial Condition (earnings); Item 9.01 Financi
+   2026-04-30 [high] 8-K: Item 2.02 Results of Operations and Financial Condition (earnings); Item 9.01 Financi

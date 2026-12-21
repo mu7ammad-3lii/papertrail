@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Investment Research Copilot // HUD-V4.2</title>
+<style>
+  :root {
+    --bg: #eef4f7;
+    --grid: rgba(0, 122, 148, 0.065);
+    --surface: rgba(255, 255, 255, 0.88);
+    --surface-solid: #ffffff;
+    --surface-soft: #e6eff4;
+    --border: #b8cdd8;
+    --border-strong: #7fa7b8;
+    --text: #11222d;
+    --muted: #516b78;
+    --accent: #008ca8;
+    --accent-soft: rgba(0, 140, 168, 0.12);
+    --up: #059669;
+    --up-soft: rgba(5, 150, 105, 0.12);
+    --flat: #d97706;
+    --flat-soft: rgba(217, 119, 6, 0.12);
+    --down: #e11d48;
+    --down-soft: rgba(225, 29, 72, 0.12);
+    --shadow: 0 2px 10px rgba(17, 34, 45, 0.06);
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  [data-theme="dark"] {
+    --bg: #040914;
+    --grid: rgba(34, 211, 238, 0.055);
+    --surface: rgba(8, 19, 36, 0.9);
+    --surface-solid: #0a172c;
+    --surface-soft: #0f213d;
+    --border: rgba(34, 211, 238, 0.28);
+    --border-strong: rgba(34, 211, 238, 0.62);
+    --text: #e6f6ff;
+    --muted: #7ea3b8;
+    --accent: #22d3ee;
+    --accent-soft: rgba(34, 211, 238, 0.14);
+    --up: #34d399;
+    --up-soft: rgba(52, 211, 153, 0.14);
+    --flat: #fbbf24;
+    --flat-soft: rgba(251, 191, 36, 0.14);
+    --down: #fb7185;
+    --down-soft: rgba(251, 113, 133, 0.14);
+    --shadow: 0 0 24px rgba(34, 211, 238, 0.06);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    font-family: var(--sans);
+    color: var(--text);
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .shell {
+    max-width: 1460px;
+    margin: 0 auto;
+    padding: 12px 16px 24px;
+  }
+
+  /* Tactical corner bracket frame */
+  .hud-card {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(8px);
+  }
+  .hud-card::before, .hud-card::after {
+    content: "";
+    position: absolute;
+    width: 11px; height: 11px;
+    pointer-events: none;
+  }
+  .hud-card::before {
+    top: -1px; left: -1px;
+    border-top: 2px solid var(--border-strong);
+    border-left: 2px solid var(--border-strong);
+    border-top-left-radius: 4px;
+  }
+  .hud-card::after {
+    bottom: -1px; right: -1px;
+    border-bottom: 2px solid var(--border-strong);
+    border-right: 2px solid var(--border-strong);
+    border-bottom-right-radius: 4px;
+  }
+
+  /* Top Masthead */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 10px 16px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-emblem { width: 38px; height: 38px; flex: 0 0 auto; }
+  .brand-title {
+    font-size: 15px; font-weight: 800; letter-spacing: 0.04em;
+    line-height: 1.1; text-transform: uppercase;
+  }
+  .brand-sub {
+    font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+    letter-spacing: 0.08em; margin-top: 2px;
+  }
+  .search-box {
+    flex: 1 1 280px;
+    max-width: 440px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface-solid);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 10px;
+  }
+  .search-box input {
+    width: 100%; border: none; outline: none; background: transparent;
+    color: var(--text); font-family: var(--mono); font-size: 11.5px;
+    letter-spacing: 0.04em;
+  }
+  .topbar-stats {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .stat-block {
+    border-left: 1px solid var(--border);
+    padding-left: 12px;
+    line-height: 1.25;
+  }
+  .stat-label { font-family: var(--mono); font-size: 9.5px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
+  .stat-val { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--border-strong);
+    padding: 5px 10px; border-radius: 999px;
+  }
+  .pulse {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .theme-btn {
+    border: 1px solid var(--border); background: var(--surface-solid);
+    color: var(--text); font-family: var(--mono); font-size: 10.5px;
+    padding: 5px 9px; border-radius: 5px; cursor: pointer; font-weight: 700;
+  }
+  .theme-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .theme-btn:disabled { opacity: 0.6; cursor: wait; }
+  .theme-btn.disc-deep-btn { border-color: var(--accent); color: var(--accent); font-size: 10px; padding: 4px 9px; }
+  .theme-btn.disc-view-btn { border-color: var(--up); color: var(--up); font-size: 10px; padding: 4px 9px; }
+  .theme-btn.disc-retry-btn { border-color: var(--down); color: var(--down); font-size: 10px; padding: 4px 9px; }
+  tr.disc-row-click { cursor: pointer; }
+  tr.disc-row-click:hover td { background: var(--accent-soft); }
+  tr.disc-row-busy td { opacity: 0.72; }
+
+  /* Bracketed Tab Bar */
+  .tabs {
+    display: flex; align-items: center; justify-content: center;
+    gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px 10px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    background: transparent; border: none; color: var(--muted);
+    font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+    letter-spacing: 0.08em; padding: 6px 12px; cursor: pointer;
+    border-bottom: 2px solid transparent; transition: all 0.15s ease;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .tab-btn::before { content: "[ "; opacity: 0.45; }
+  .tab-btn::after { content: " ]"; opacity: 0.45; }
+  .tab-btn.active::before, .tab-btn.active::after { opacity: 1; }
+
+  /* Main Workspace Grid */
+  .workspace {
+    display: grid;
+    grid-template-columns: 270px minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 980px) {
+    .workspace { grid-template-columns: 1fr; }
+  }
+
+  /* Left Watchlist Rail */
+  .rail { display: flex; flex-direction: column; gap: 8px; }
+  .ticker-card {
+    cursor: pointer;
+    padding: 9px 11px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: all 0.15s ease;
+  }
+  .ticker-card:hover { border-color: var(--accent); }
+  .ticker-card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+    background: var(--surface-solid);
+  }
+  .tc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .tc-sym { font-family: var(--mono); font-size: 13.5px; font-weight: 800; letter-spacing: 0.03em; }
+  .tc-price { font-family: var(--mono); font-size: 13px; font-weight: 700; text-align: right; }
+  .tc-delta { font-family: var(--mono); font-size: 10px; font-weight: 600; text-align: right; }
+  .tc-bottom { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; gap: 8px; }
+  .tc-badge {
+    font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+    padding: 2px 6px; border-radius: 3px; border: 1px solid var(--border);
+    color: var(--muted); background: var(--surface-soft);
+  }
+  .tc-badge.up { color: var(--up); border-color: var(--up); background: var(--up-soft); }
+  .tc-badge.flat { color: var(--flat); border-color: var(--flat); background: var(--flat-soft); }
+  .tc-badge.down { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+
+  .cta-btn {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 5px;
+    border: 2px solid var(--accent);
+    background: linear-gradient(135deg, var(--surface-solid) 0%, var(--accent-soft) 100%);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    text-transform: uppercase;
+    transition: all 0.15s ease;
+  }
+  .cta-btn:hover { background: var(--accent); color: #ffffff; }
+  .cta-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .secondary-btn {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-solid);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    cursor: pointer;
+  }
+  .secondary-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .sys-checks {
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.75;
+    color: var(--text);
+  }
+  .sys-checks .ok { color: var(--accent); font-weight: 700; }
+  .ai-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 11px; font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+    cursor: pointer;
+  }
+
+  /* Main Panel */
+  .panel-title {
+    font-size: 22px; font-weight: 800; letter-spacing: 0.02em;
+    margin: 0 0 8px;
+  }
+  .panel-title .accent { color: var(--accent); }
+  .forecast-banner {
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--flat);
+    background: var(--surface-solid);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    margin-bottom: 12px;
+    border-radius: 4px;
+  }
+  .forecast-banner.up { border-left-color: var(--up); }
+  .forecast-banner.down { border-left-color: var(--down); }
+
+  /* 3-card Hero Strip */
+  .hero-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  @media (max-width: 1150px) { .hero-grid { grid-template-columns: 1fr; } }
+  .hero-card {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    min-height: 148px;
+  }
+  .hc-label {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--text);
+    margin-bottom: 8px;
+  }
+  .bracket-val {
+    font-family: var(--mono);
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    padding: 10px 14px;
+    border-left: 2px solid var(--accent);
+    border-right: 2px solid var(--accent);
+    background: var(--surface-soft);
+    border-radius: 3px;
+    margin: 4px 0 8px;
+  }
+  .hc-sub {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+  }
+  .log-strip {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+    margin: 6px 2px 12px;
+  }
+
+  /* Lower 3-column tactical row */
+  .lower-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr 1.1fr;
+    gap: 12px;
+  }
+  @media (max-width: 1180px) { .lower-grid { grid-template-columns: 1fr; } }
+  .subcard { padding: 12px 14px; }
+  .subcard-head {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--text);
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .telem-row {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 7px 9px;
+    margin-bottom: 6px;
+    border-radius: 4px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .telem-row.pass { border-left-color: var(--up); }
+  .telem-row.fail { border-left-color: var(--down); }
+  .audit-badge {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 800;
+    padding: 5px 8px;
+    border-radius: 4px;
+    background: var(--up-soft);
+    color: var(--up);
+    border: 1px solid var(--up);
+    margin-bottom: 9px;
+    letter-spacing: 0.05em;
+  }
+  .audit-badge.fail { background: var(--down-soft); color: var(--down); border-color: var(--down); }
+  .synth-block { font-size: 12px; line-height: 1.5; margin-bottom: 8px; }
+  .synth-block strong { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.06em; }
+  .synth-block.bull strong { color: var(--up); }
+  .synth-block.bear strong { color: var(--down); }
+
+  /* KPI & Data Tables for secondary tabs */
+  .kpi-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  @media (max-width: 900px) { .kpi-grid-3, .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi-box { padding: 11px 13px; }
+  .kpi-box .k-label { font-family: var(--mono); font-size: 10px; color: var(--muted); letter-spacing: 0.07em; text-transform: uppercase; }
+  .kpi-box .k-val { font-family: var(--mono); font-size: 20px; font-weight: 800; margin-top: 4px; }
+  .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .filter-bar select, .filter-bar input {
+    background: var(--surface-solid); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 6px 9px; font-family: var(--mono); font-size: 11px;
+  }
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-solid); }
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; }
+  th {
+    text-align: left; padding: 8px 10px; background: var(--surface-soft);
+    border-bottom: 1px solid var(--border); color: var(--muted);
+    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap;
+  }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  .pill { font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 3px; text-transform: uppercase; }
+  .pill.up, .pill.hit, .pill.pass { color: var(--up); background: var(--up-soft); border: 1px solid var(--up); }
+  .pill.flat, .pill.pending { color: var(--flat); background: var(--flat-soft); border: 1px solid var(--flat); }
+  .pill.down, .pill.miss, .pill.fail { color: var(--down); background: var(--down-soft); border: 1px solid var(--down); }
+
+  .idea-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+  @media (max-width: 900px) { .idea-grid { grid-template-columns: 1fr; } }
+  .slider-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 10px 0; }
+  .slider-item label { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10.5px; margin-bottom: 4px; }
+  .slider-item input[type=range] { width: 100%; accent-color: var(--accent); }
+  .footer {
+    margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--border);
+    font-family: var(--mono); font-size: 10px; color: var(--muted); text-align: center; letter-spacing: 0.04em;
+  }
+  .hidden { display: none !important; }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 999;
+    padding: 10px 14px; border-radius: 5px;
+    background: var(--surface-solid); border: 1px solid var(--accent);
+    color: var(--text); font-family: var(--mono); font-size: 11px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Top Masthead -->
+  <header class="topbar hud-card">
+    <div class="brand">
+      <svg class="brand-emblem" viewBox="0 0 40 40">
+        <circle cx="20" cy="20" r="18" fill="none" stroke="var(--border-strong)" stroke-width="1.5"/>
+        <circle cx="20" cy="20" r="12" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="14 6"/>
+        <circle cx="20" cy="20" r="5" fill="var(--accent)" opacity="0.85"/>
+      </svg>
+      <div>
+        <div class="brand-title">Investment Research Copilot</div>
+        <div class="brand-sub" id="hudSub">// HUD-V4.2 [LIGHT MODE] · US EQUITIES</div>
+      </div>
+    </div>
+
+    <div class="search-box">
+      <span class="mono" style="color:var(--accent);font-weight:800;">[[</span>
+      <input id="tickerSearch" placeholder="JUMP TO TICKER: NVDA, MSFT, AAPL..." />
+      <span class="mono" style="color:var(--accent);font-weight:800;">]]</span>
+    </div>
+
+    <div class="topbar-stats">
+      <div class="stat-block">
+        <div class="stat-label">Account Equity</div>
+        <div class="stat-val" id="hdrEquity">$100,000</div>
+      </div>
+      <div class="stat-block">
+        <div class="stat-label">LLM Engine</div>
+        <div class="stat-val" id="hdrModel">—</div>
+      </div>
+      <div class="status-pill"><span class="pulse"></span><span id="hdrStatus">SYS-ONLINE</span></div>
+      <button class="theme-btn" id="themeToggle">DARK</button>
+    </div>
+  </header>
+
+  <!-- Bracketed Tabs -->
+  <nav class="tabs" id="tabBar">
+    <button class="tab-btn active" data-tab="today">TODAY</button>
+    <button class="tab-btn" data-tab="pq">PREDICTIONS &amp; QUALITY</button>
+    <button class="tab-btn" data-tab="discovery">DISCOVERY</button>
+    <button class="tab-btn" data-tab="track">TRACK RECORD</button>
+    <button class="tab-btn" data-tab="details">DECISION DETAILS</button>
+    <button class="tab-btn" data-tab="dcf">SCENARIOS &amp; DCF</button>
+    <button class="tab-btn" data-tab="history">RUN HISTORY</button>
+  </nav>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Left Rail -->
+    <aside class="rail">
+      <div id="watchlistContainer" style="display:flex;flex-direction:column;gap:7px;"></div>
+
+      <button class="cta-btn hud-card" id="analyzeBtn">⚡ INITIATE AI ANALYSIS &amp; AUDIT</button>
+
+      <label class="hud-card ai-toggle">
+        <span>AI DATA ONLY</span>
+        <input type="checkbox" id="aiOnlyToggle" checked />
+      </label>
+
+      <div class="hud-card sys-checks" id="sysChecks">
+        <div>▸ EDGAR DATA STREAM: <span class="ok">SYNC</span></div>
+        <div>▸ MARKET FEED: <span class="ok">P.I.T. TRUNCATED</span></div>
+        <div>▸ 8-K EVENT TRIAGE: <span class="ok">COMPLETE</span></div>
+        <div>▸ DETERMINISTIC AUDITOR: <span class="ok" id="audCheck">ARMED</span></div>
+      </div>
+
+      <button class="secondary-btn" id="demoBtn">RUN OFFLINE DEMO (STUB MODE)</button>
+    </aside>
+
+    <!-- Main Dynamic Content -->
+    <main id="mainPanel"></main>
+  </div>
+
+  <footer class="footer">
+    US-ONLY POC · DETERMINISTIC PYTHON ENGINES OWN EVERY NUMBER · LLM AGENTS INTERPRET STRUCTURED EVIDENCE ONLY · RESEARCH DIAGNOSTICS, NOT INVESTMENT ADVICE · NO ORDER EXECUTION
+  </footer>
+</div>
+
+<script>
+const state = {
+  ticker: "NVDA",
+  tab: "today",
+  aiOnly: null,
+  data: null,
+  discovery: null,
+  discHistory: [],
+  discConfig: { universe: "extended", custom: "AMD, AVGO, META, TSLA", offline: true },
+  deepScan: {},
+  dcf: { growth: 0.08, discount: 0.10, terminal: 0.02 },
+  dcfResult: null,
+  pqFilter: { ticker: "All", series: "All", call: "All", status: "All", model: "All" },
+};
+
+const fmtMoney = (v) => {
+  if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+  const sign = v < 0 ? "-" : "";
+  const a = Math.abs(v);
+  if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(2)}T`;
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)}M`;
+  return `${sign}$${a.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+const fmtPct = (v, d = 1) => (v === null || v === undefined ? "n/a" : `${(v * 100).toFixed(d)}%`);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function sparkSVG(vals, color) {
+  if (!vals || vals.length < 2) return `<svg width="92" height="24"></svg>`;
+  const w = 92, h = 24, pad = 2;
+  const mn = Math.min(...vals), mx = Math.max(...vals);
+  const span = mx - mn || 1;
+  const pts = vals.map((v, i) => {
+    const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((v - mn) / span) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function ringSVG(pct, color, size = 28) {
+  const r = size / 2 - 4;
+  const c = 2 * Math.PI * r;
+  const off = c * (1 - Math.max(0, Math.min(1, pct)));
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+    <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="var(--border)" stroke-width="3"/>
+    <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="3"
+      stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 ${size/2} ${size/2})" stroke-linecap="round"/>
+  </svg>`;
+}
+
+function gaugeSVG(confPct, color) {
+  const r = 38, c = 2 * Math.PI * r;
+  const off = c * (1 - confPct / 100);
+  return `<svg width="112" height="104" viewBox="0 0 112 104">
+    <circle cx="56" cy="52" r="46" fill="none" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 5"/>
+    <circle cx="56" cy="52" r="${r}" fill="none" stroke="var(--surface-soft)" stroke-width="8"/>
+    <circle cx="56" cy="52" r="${r}" fill="none" stroke="${color}" stroke-width="8"
+      stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"
+      transform="rotate(-90 56 52)" stroke-linecap="round"/>
+    <circle cx="56" cy="52" r="27" fill="none" stroke="var(--border)" stroke-width="1"/>
+    <text x="56" y="57" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="18" font-weight="800">${confPct}%</text>
+  </svg>`;
+}
+
+function trajectorySVG(prices, pred) {
+  const sessions = prices?.sessions || [];
+  const closes = prices?.closes || [];
+  if (closes.length < 2) return `<div class="hc-sub" style="padding:36px 0;text-align:center;">NO PRICE SERIES AVAILABLE</div>`;
+  const w = 440, h = 225, l = 48, r = 14, t = 18, b = 30;
+  const pw = w - l - r, ph = h - t - b;
+  const entryIdx = pred ? sessions.indexOf(pred.as_of_session) : closes.length - 1;
+  const entryClose = entryIdx >= 0 ? closes[entryIdx] : closes[closes.length - 1];
+  const db = pred ? pred.deadband : 0.03;
+  const lowB = entryClose * (1 - db), highB = entryClose * (1 + db);
+  const all = [...closes, lowB, highB];
+  let mn = Math.min(...all), mx = Math.max(...all);
+  const pad = (mx - mn) * 0.14 || 1;
+  mn -= pad; mx += pad;
+  const xAt = (i) => l + (i / (closes.length - 1)) * pw;
+  const yAt = (v) => t + ((mx - v) / (mx - mn)) * ph;
+  const pts = closes.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+  const area = `${xAt(0).toFixed(1)},${(t+ph).toFixed(1)} ${pts} ${xAt(closes.length-1).toFixed(1)},${(t+ph).toFixed(1)}`;
+  const ex = entryIdx >= 0 ? xAt(entryIdx) : xAt(closes.length - 1);
+  const ey = yAt(entryClose);
+  const lx = xAt(closes.length - 1), ly = yAt(closes[closes.length - 1]);
+  const grid = [0, 1, 2, 3, 4].map((i) => {
+    const val = mx - (mx - mn) * i / 4;
+    const y = yAt(val);
+    return `<line x1="${l}" y1="${y.toFixed(1)}" x2="${w-r}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="0.7" stroke-dasharray="2 3"/>
+      <text x="${l-6}" y="${(y+3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-family="var(--mono)" font-size="9">$${val.toFixed(0)}</text>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;">
+    <defs><linearGradient id="hudFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.0"/>
+    </linearGradient></defs>
+    ${grid}
+    <rect x="${l}" y="${yAt(highB).toFixed(1)}" width="${pw}" height="${Math.max(1, yAt(lowB)-yAt(highB)).toFixed(1)}" fill="var(--accent-soft)"/>
+    <line x1="${l}" y1="${yAt(highB).toFixed(1)}" x2="${w-r}" y2="${yAt(highB).toFixed(1)}" stroke="var(--accent)" stroke-dasharray="4 3" stroke-width="1"/>
+    <line x1="${l}" y1="${yAt(lowB).toFixed(1)}" x2="${w-r}" y2="${yAt(lowB).toFixed(1)}" stroke="var(--muted)" stroke-dasharray="4 3" stroke-width="1"/>
+    <polygon points="${area}" fill="url(#hudFill)"/>
+    <polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="${ex.toFixed(1)}" y1="${t}" x2="${ex.toFixed(1)}" y2="${t+ph}" stroke="var(--flat)" stroke-dasharray="3 3" stroke-width="1"/>
+    <circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="4.5" fill="var(--surface-solid)" stroke="var(--accent)" stroke-width="2"/>
+    <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4.5" fill="var(--up)" stroke="var(--surface-solid)" stroke-width="1.5"/>
+    <text x="${l}" y="${h-8}" fill="var(--muted)" font-family="var(--mono)" font-size="9">${sessions[0]}</text>
+    <text x="${w-r}" y="${h-8}" text-anchor="end" fill="var(--muted)" font-family="var(--mono)" font-size="9">${sessions[sessions.length-1]}</text>
+  </svg>`;
+}
+
+function renderWatchlist() {
+  const d = state.data;
+  const box = document.getElementById("watchlistContainer");
+  box.innerHTML = d.watchlist.map((w) => {
+    const sel = w.ticker === state.ticker ? "selected" : "";
+    const dir = w.direction || "none";
+    const col = dir === "up" ? "var(--up)" : dir === "down" ? "var(--down)" : dir === "flat" ? "var(--flat)" : "var(--accent)";
+    const dSign = w.day_delta >= 0 ? "+" : "";
+    const dCol = w.day_delta >= 0 ? "var(--up)" : "var(--down)";
+    return `<div class="ticker-card ${sel}" data-sym="${w.ticker}">
+      <div class="tc-top">
+        <div>
+          <div class="tc-sym">${w.ticker}</div>
+          ${sparkSVG(w.spark, col)}
+        </div>
+        <div style="display:flex;align-items:center;gap:7px;">
+          <div>
+            <div class="tc-price">${w.last_close !== null ? "$" + w.last_close.toFixed(2) : "—"}</div>
+            <div class="tc-delta" style="color:${dCol};">${dSign}${(w.day_delta*100).toFixed(2)}%</div>
+          </div>
+          ${ringSVG(w.confidence ?? 0, col, 28)}
+        </div>
+      </div>
+      <div class="tc-bottom">
+        <span class="tc-badge ${dir}">${w.direction ? w.direction.toUpperCase() : "NO CALL"}</span>
+        <span class="mono" style="font-size:9.5px;color:var(--muted);">${w.deadband ? `DB ±${(w.deadband*100).toFixed(2)}%` : "—"}</span>
+      </div>
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".ticker-card").forEach((el) => {
+    el.onclick = () => loadDashboard(el.dataset.sym, state.aiOnly);
+  });
+}
+
+function renderToday() {
+  const d = state.data;
+  const p = d.latest_prediction;
+  const r = d.latest_run;
+  const t = r?.telemetry || {};
+  const closes = d.prices?.closes || [];
+  const sessions = d.prices?.sessions || [];
+  const entryIdx = p ? sessions.indexOf(p.as_of_session) : -1;
+  const entryClose = entryIdx >= 0 ? closes[entryIdx] : (closes[closes.length - 1] ?? 0);
+  const lastClose = closes[closes.length - 1] ?? 0;
+  const move = entryClose > 0 ? (lastClose / entryClose - 1) : 0;
+  const dir = (p?.direction || "flat").toLowerCase();
+  const col = dir === "up" ? "var(--up)" : dir === "down" ? "var(--down)" : "var(--flat)";
+  const confPct = p ? Math.round(p.confidence * 100) : 0;
+  const db = p ? p.deadband : 0;
+  const lowB = entryClose * (1 - db), highB = entryClose * (1 + db);
+
+  return `
+    <h1 class="panel-title">${esc(d.ticker)} <span class="accent">//</span> PREDICTION &amp; MARKET CHECK</h1>
+    ${p
+      ? `<div class="forecast-banner ${dir}">[!] MODEL FORECAST: EXPECTED ${p.direction.toUpperCase()} OVER NEXT ${p.horizon_primary_days} TRADING DAYS [DEADBAND CONSTRAINED] · OBSERVED: ${(move*100 >= 0 ? "+" : "")}${(move*100).toFixed(2)}%</div>`
+      : `<div class="forecast-banner">[!] NO ${d.ai_only ? "LIVE AI " : ""}FORECAST RECORDED FOR ${esc(d.ticker)} YET. CLICK INITIATE AI ANALYSIS IN THE LEFT RAIL.</div>`}
+
+    <div class="hero-grid">
+      <div class="hud-card hero-card">
+        <div class="hc-label">CONFIDENCE // ${confPct}%</div>
+        ${gaugeSVG(confPct, col)}
+        <div class="hc-sub">BRIER: ${d.primary_brier !== null ? d.primary_brier.toFixed(3) : "N/A"} | ${p ? p.horizon_primary_days : 5}D HORIZON</div>
+      </div>
+
+      <div class="hud-card hero-card">
+        <div class="hc-label">TIMESTAMP // ${p ? esc(p.as_of_session) : "—"}</div>
+        <div class="bracket-val">16:00 UTC CLOSE</div>
+        <div class="hc-sub">HORIZON: ${p ? p.horizon_primary_days : 5} TRADING DAYS</div>
+      </div>
+
+      <div class="hud-card hero-card">
+        <div class="hc-label">FLAT DEADBAND // ±${(db*100).toFixed(2)}%</div>
+        <div class="bracket-val">${entryClose > 0 ? `$${lowB.toFixed(2)} — $${highB.toFixed(2)}` : "—"}</div>
+        <div class="hc-sub">0.25 × 20D VOL × √H</div>
+      </div>
+    </div>
+
+    <div class="log-strip">
+      RECORDED LOG: ${p ? esc(p.as_of_session) : "—"} · ENGINE: ${p ? esc(p.model_slug.toUpperCase()) : "—"} · AUDITOR: ${r ? (r.audit_passed ? `PASSED [${(r.audit_pass_rate*100).toFixed(1)}% GROUNDING]` : "FLAGGED") : "NO RUN"}
+    </div>
+
+    <div class="lower-grid">
+      <div class="hud-card subcard">
+        <div class="subcard-head">Market Trajectory &amp; Target Envelope</div>
+        ${trajectorySVG(d.prices, p)}
+        <div class="hc-sub" style="margin-top:6px;">ENTRY: $${entryClose.toFixed(2)} · LATEST: $${lastClose.toFixed(2)} (${(move*100 >= 0 ? "+" : "")}${(move*100).toFixed(2)}%)</div>
+      </div>
+
+      <div class="hud-card subcard">
+        <div class="subcard-head">Deterministic Engine Telemetry</div>
+        <div class="telem-row ${t.accounting_identities_passed ? "pass" : ""}"><span>ACCOUNTING INTEGRITY</span><span>${t.accounting_identities_passed ? "PASSED" : "N/A"}</span></div>
+        <div class="telem-row ${t.cash_flow_ok ? "pass" : ""}"><span>CASH FLOW ALIGNMENT</span><span>${t.cash_flow_ok ? "PASSED" : "N/A"}</span></div>
+        <div class="telem-row"><span>FREE CASH FLOW</span><span>${fmtMoney(t.free_cash_flow)}</span></div>
+        <div class="telem-row"><span>OPERATING MARGINS</span><span>GM ${fmtPct(t.gross_margin)} | OM ${fmtPct(t.operating_margin)}</span></div>
+        <div class="telem-row"><span>RISK MATRIX</span><span>VOL ${fmtPct(t.annualized_vol)} | MDD ${fmtPct(t.max_drawdown)}</span></div>
+        <div class="telem-row"><span>PARAMETRIC VAR / CAP</span><span>${fmtPct(t.var_95_param)} | ${t.recommended_shares ?? "—"} SHS</span></div>
+      </div>
+
+      <div class="hud-card subcard">
+        <div class="subcard-head">Audited CIO Research Synthesis</div>
+        <div class="audit-badge ${r && !r.audit_passed ? "fail" : ""}">
+          ◆ AUDITOR STATUS: ${r ? (r.audit_passed ? `VERIFIED // ${r.n_supported} OF ${r.total_checked} GROUNDED` : "FLAGGED // REVIEW DETAILS") : "STANDBY"}
+        </div>
+        ${r ? `
+          <div class="synth-block"><strong>THESIS:</strong> ${esc(r.memo.thesis_summary.slice(0, 340))}${r.memo.thesis_summary.length > 340 ? "…" : ""}</div>
+          <div class="synth-block bull"><strong>BULL CASE:</strong> ${esc(r.memo.bull_case[0] || "—")}</div>
+          <div class="synth-block bear"><strong>BEAR CASE:</strong> ${esc(r.memo.bear_case[0] || "—")}</div>
+          <div class="hc-sub">FILED: ${esc(t.filed_date || "—")} · ACCN: ${esc(t.accession_no || "—")}</div>
+        ` : `<div class="hc-sub">No research run available for the active filter.</div>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderPQ() {
+  const d = state.data;
+  const eq = d.engine_quality;
+  const rows = d.predictions_table;
+  const f = state.pqFilter;
+  const opts = (k) => ["All", ...Array.from(new Set(rows.map((r) => String(r[k] ?? "")))).filter(Boolean).sort()];
+  const filtered = rows.filter((r) =>
+    (f.ticker === "All" || r.Ticker === f.ticker) &&
+    (f.series === "All" || r.Series === f.series) &&
+    (f.call === "All" || r.Call === f.call) &&
+    (f.model === "All" || r.Model === f.model) &&
+    (f.status === "All" || (f.status === "Resolved" && r["5d outcome"] !== "pending") || (f.status === "Pending" && r["5d outcome"] === "pending"))
+  );
+  const res = filtered.filter((r) => r["5d hit"] === "hit" || r["5d hit"] === "miss");
+  const hits = res.filter((r) => r["5d hit"] === "hit").length;
+  const meanConf = filtered.length ? filtered.reduce((s, r) => s + Number(r.Confidence), 0) / filtered.length : null;
+  const g = d.golden_report;
+
+  return `
+    <h1 class="panel-title">ALL PREDICTIONS <span class="accent">&amp;</span> ENGINE QUALITY</h1>
+    <div class="kpi-grid-3">
+      <div class="hud-card kpi-box"><div class="k-label">Audit Gate Pass Rate</div><div class="k-val">${fmtPct(eq.audit_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Numeric Grounding (Mean)</div><div class="k-val">${fmtPct(eq.mean_numeric_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Accounting Identities</div><div class="k-val">${fmtPct(eq.identity_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Citation Completeness</div><div class="k-val">${fmtPct(eq.citation_complete_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">First-Draft Pass Rate</div><div class="k-val">${fmtPct(eq.first_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Predictions (Live / Stub)</div><div class="k-val">${eq.n_predictions} (${eq.live_predictions} / ${eq.stub_predictions})</div></div>
+    </div>
+
+    <div class="filter-bar">
+      <select id="pqTicker">${opts("Ticker").map((v) => `<option ${v===f.ticker?"selected":""}>${esc(v)}</option>`).join("")}</select>
+      <select id="pqSeries">${opts("Series").map((v) => `<option ${v===f.series?"selected":""}>${esc(v)}</option>`).join("")}</select>
+      <select id="pqCall">${["All","up","flat","down"].map((v) => `<option ${v===f.call?"selected":""}>${v}</option>`).join("")}</select>
+      <select id="pqStatus">${["All","Resolved","Pending"].map((v) => `<option ${v===f.status?"selected":""}>${v}</option>`).join("")}</select>
+      <select id="pqModel">${opts("Model").map((v) => `<option ${v===f.model?"selected":""}>${esc(v)}</option>`).join("")}</select>
+    </div>
+
+    <div class="kpi-grid-4">
+      <div class="hud-card kpi-box"><div class="k-label">Matching Calls</div><div class="k-val">${filtered.length}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Resolved (5d)</div><div class="k-val">${res.length}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Hit Rate (5d)</div><div class="k-val">${res.length ? fmtPct(hits/res.length) : "n/a"}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Mean Confidence</div><div class="k-val">${meanConf !== null ? fmtPct(meanConf, 0) : "n/a"}</div></div>
+    </div>
+
+    <div class="tbl-wrap" style="margin-bottom:14px;">
+      <table>
+        <thead><tr><th>Session</th><th>Ticker</th><th>Series</th><th>Call</th><th>Conf</th><th>Deadband</th><th>5d Out</th><th>5d Hit</th><th>5d Ret</th><th>Model</th></tr></thead>
+        <tbody>
+          ${filtered.map((r) => `<tr>
+            <td>${esc(r.Session)}</td><td><strong>${esc(r.Ticker)}</strong></td><td>${esc(r.Series)}</td>
+            <td><span class="pill ${r.Call}">${esc(r.Call)}</span></td>
+            <td>${Math.round(Number(r.Confidence)*100)}%</td><td>${esc(r["Deadband (primary)"])}</td>
+            <td><span class="pill ${r["5d outcome"]}">${esc(r["5d outcome"])}</span></td>
+            <td><span class="pill ${r["5d hit"]}">${esc(r["5d hit"])}</span></td>
+            <td>${esc(r["5d return"])}</td><td>${esc(r.Model)}</td>
+          </tr>`).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);">No matching predictions.</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="hud-card subcard" style="margin-bottom:14px;">
+      <div class="subcard-head">Engine &amp; Prediction Breakdown by Ticker</div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Ticker</th><th>Predictions</th><th>Resolved 5d</th><th>5d Acc</th><th>Runs</th><th>Audit Pass</th><th>Grounding</th><th>Identities</th></tr></thead>
+        <tbody>${eq.by_ticker.map((b) => `<tr><td><strong>${esc(b.Ticker)}</strong></td><td>${b.Predictions}</td><td>${b["Resolved (5d)"]}</td><td>${esc(b["5d Accuracy"])}</td><td>${b["Research runs"]}</td><td>${esc(b["Audit pass"])}</td><td>${esc(b["Numeric grounding"])}</td><td>${esc(b["Accounting identities"])}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </div>
+
+    ${g ? `<div class="hud-card subcard">
+      <div class="subcard-head">Golden Point-in-Time Replay · ${g.targets_met ? "ALL TARGETS MET" : "REVIEW REQUIRED"} (${g.n_cases} cases)</div>
+      <div class="kpi-grid-3">
+        <div class="kpi-box"><div class="k-label">Statement Checks</div><div class="k-val">${fmtPct(g.statement_pass_rate)}</div></div>
+        <div class="kpi-box"><div class="k-label">Numeric Grounding</div><div class="k-val">${fmtPct(g.numeric_grounding_pass_rate)}</div></div>
+        <div class="kpi-box"><div class="k-label">PIT Replay</div><div class="k-val">${fmtPct(g.pit_pass_rate)}</div></div>
+      </div>
+    </div>` : ""}
+  `;
+}
+
+function discScanButton(sym) {
+  const t = String(sym || "").toUpperCase();
+  const st = state.deepScan[t];
+  if (st === "running") {
+    return `<button class="theme-btn disc-deep-btn" data-sym="${esc(t)}" disabled>⏳ ANALYZING…</button>`;
+  }
+  if (st && st.status === "done") {
+    return `<button class="theme-btn disc-view-btn" data-sym="${esc(t)}" title="Deep analysis complete — open in Today">✓ VIEW ${esc(t)} IN TODAY</button>`;
+  }
+  if (st && st.status === "error") {
+    return `<button class="theme-btn disc-retry-btn" data-sym="${esc(t)}" title="${esc(st.error || "Analysis failed")}">↻ RETRY DEEP ANALYZE ${esc(t)}</button>`;
+  }
+  return `<button class="theme-btn disc-deep-btn" data-sym="${esc(t)}">⚡ DEEP ANALYZE ${esc(t)}</button>`;
+}
+
+async function openInToday(sym) {
+  state.tab = "today";
+  document.querySelectorAll(".tab-btn").forEach((tb) => tb.classList.toggle("active", tb.dataset.tab === "today"));
+  await loadDashboard(sym, state.aiOnly);
+}
+
+async function runDeepAnalyze(sym) {
+  sym = String(sym || "").toUpperCase();
+  if (!sym) return;
+  if (!state.data?.system?.live_ready) {
+    toast("Configure a live API key in .env to run full AI analysis.");
+    return;
+  }
+  const cur = state.deepScan[sym];
+  if (cur === "running") return;
+  if (cur && cur.status === "done") { await openInToday(sym); return; }
+  state.deepScan[sym] = "running";
+  renderMain();
+  toast(`Deep analysis started for ${sym}. You can keep selecting other stocks while it runs.`);
+  try {
+    const resp = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticker: sym }),
+    });
+    let out = {};
+    try { out = await resp.json(); } catch { out = {}; }
+    if (!resp.ok || out.error) {
+      const msg = out.error || `HTTP ${resp.status}`;
+      state.deepScan[sym] = { status: "error", error: msg };
+      toast(`Analysis failed for ${sym}: ${msg}`);
+    } else {
+      const r = out.result || {};
+      const status = r.status || "recorded";
+      if (status === "duplicate") {
+        state.deepScan[sym] = { status: "done", result: r };
+        toast(`${sym} already has a weekly call for the ${r.session || "current"} cycle — no duplicate prediction recorded. Click "VIEW ${sym} IN TODAY" to inspect it.`);
+      } else if (status === "recorded") {
+        state.deepScan[sym] = { status: "done", result: r };
+        toast(`Analysis complete for ${sym} (recorded for ${r.session || "latest session"}). Click "VIEW ${sym} IN TODAY" or the row to inspect it.`);
+      } else {
+        state.deepScan[sym] = { status: "error", error: r.error || status };
+        toast(`Analysis for ${sym} was not accepted (${status}). See Run History for details.`);
+      }
+    }
+  } catch (err) {
+    state.deepScan[sym] = { status: "error", error: String(err) };
+    toast(`Analysis failed for ${sym}: ${err}`);
+  }
+  // Refresh in place: stay on the Discovery tab and keep the scan results so more names can be selected.
+  try { await loadDashboard(state.ticker, state.aiOnly); } catch { renderMain(); }
+}
+
+function renderDiscovery() {
+  const res = state.discovery;
+  const cfg = state.discConfig;
+  const byTicker = {};
+  if (res && res.candidates) {
+    res.candidates.forEach((c) => { byTicker[c.ticker] = c; });
+  }
+  const fmtEntry = (idea) => {
+    const c = byTicker[idea.ticker];
+    const ref = esc(idea.entry_reference);
+    if (c && !idea.entry_reference.includes("$")) return `$${c.close.toFixed(2)} <span style="opacity:.7">(${ref})</span>`;
+    return ref;
+  };
+  const fmtStop = (idea) => {
+    const c = byTicker[idea.ticker];
+    const inv = esc(idea.invalidation_level);
+    if (c && c.stop_1_5x !== null && !idea.invalidation_level.includes("$")) return `$${c.stop_1_5x.toFixed(2)} <span style="opacity:.7">(${inv})</span>`;
+    return inv;
+  };
+  const rowCls = (sym) => `disc-row-click${state.deepScan[String(sym).toUpperCase()] === "running" ? " disc-row-busy" : ""}`;
+  const deepEntries = Object.entries(state.deepScan);
+  const deepStrip = deepEntries.length
+    ? `<div class="log-strip">DEEP SCAN STATUS: ${deepEntries.map(([sym, st]) => {
+        const stText = st === "running" ? "analyzing…" : st.status === "done" ? "complete ✓" : `failed${st.error ? ` — ${esc(st.error)}` : ""}`;
+        return `<strong>${esc(sym)}</strong> ${stText}`;
+      }).join(" &nbsp;·&nbsp; ")}</div>`
+    : "";
+  return `
+    <h1 class="panel-title">EXPLORATORY <span class="accent">//</span> DISCOVERY SCANNER</h1>
+    <div class="hud-card subcard" style="margin-bottom:12px;">
+      <div class="filter-bar" style="margin:0;align-items:center;">
+        <select id="discUniverse">
+          <option value="extended" ${cfg.universe!=="custom"?"selected":""}>Untracked US Leaders (12 names)</option>
+          <option value="custom" ${cfg.universe==="custom"?"selected":""}>Custom Tickers</option>
+        </select>
+        <input id="discCustom" placeholder="AMD, AVGO, META, TSLA" value="${esc(cfg.custom)}" class="${cfg.universe==="custom"?"":"hidden"}" style="width:220px;" />
+        <label class="mono" style="font-size:11px;display:flex;align-items:center;gap:5px;">
+          <input type="checkbox" id="discOffline" ${cfg.offline?"checked":""} /> Offline stub
+        </label>
+        <button class="theme-btn" id="discRunBtn" style="border-color:var(--accent);color:var(--accent);">SCAN UNIVERSE</button>
+      </div>
+      <div class="hc-sub" style="margin-top:8px;">Tracked watchlist names (NVDA, MSFT, AAPL, GOOGL, AMZN, JPM, XOM, JNJ, WMT, CAT) and any ticker that already has a weekly call are excluded automatically — Discovery only surfaces new ideas.</div>
+    </div>
+    ${res ? `
+      <div class="kpi-grid-4">
+        <div class="hud-card kpi-box"><div class="k-label">Universe Scanned</div><div class="k-val">${res.report.universe_size}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">Shortlisted</div><div class="k-val">${res.report.shortlist_count}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">Trade Setups</div><div class="k-val">${res.report.ideas.length}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">Grounding Audit</div><div class="k-val" style="color:${res.audit.passed ? "var(--up)" : "var(--down)"};">${res.audit.passed ? "PASS" : "FLAGGED"}</div></div>
+      </div>
+      <div class="forecast-banner ${res.report.ideas[0]?.bias || ""}">
+        [${esc(res.report.as_of_date)} · ${res.report.model_meta?.stub ? "OFFLINE STUB" : esc((res.report.model_meta?.model || "LIVE LLM").toUpperCase())}] ${esc(res.report.market_regime_summary)}
+      </div>
+      ${(res.warnings && res.warnings.length) ? `<div class="hc-sub" style="margin-bottom:10px;">SCAN NOTES: ${res.warnings.map((w) => esc(w)).join(" · ")}</div>` : ""}
+      ${deepStrip}
+      <div class="idea-grid">
+        ${res.report.ideas.map((idea) => `<div class="hud-card subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+              <strong class="mono" style="font-size:15px;">${esc(idea.ticker)} <span class="pill ${idea.bias}">${esc(idea.bias)}</span></strong>
+              <span class="tc-badge">${esc(idea.setup_type)} · ${Math.round(idea.conviction*100)}%</span>
+            </div>
+            <div style="font-size:12px;line-height:1.45;margin-bottom:7px;">${esc(idea.thesis)}</div>
+            <div class="mono" style="font-size:10.5px;color:var(--accent);">ENTRY: ${fmtEntry(idea)}</div>
+            <div class="mono" style="font-size:10.5px;color:var(--flat);margin-top:2px;">STOP: ${fmtStop(idea)}</div>
+            <div class="hc-sub" style="margin-top:5px;">${esc(idea.risk_note)}</div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+            ${discScanButton(idea.ticker)}
+          </div>
+        </div>`).join("")}
+      </div>
+      <div class="tbl-wrap" style="margin-bottom:14px;"><table>
+        <thead><tr><th>Ticker</th><th>Close</th><th>Setup</th><th>Score</th><th>Daily</th><th>Weekly</th><th>RSI</th><th>Stop 1.5x</th><th>Shares</th><th>Deep Scan</th></tr></thead>
+        <tbody>${res.candidates.map((c) => `<tr class="${rowCls(c.ticker)}" data-sym="${esc(c.ticker)}" title="Click to deep analyze ${esc(c.ticker)}"><td><strong>${esc(c.ticker)}</strong></td><td>$${c.close.toFixed(2)}</td><td>${esc(c.setup_tag)}</td><td>${c.score}</td><td>${esc(c.trend_daily||"—")}</td><td>${esc(c.trend_weekly||"—")}</td><td>${c.rsi_14!==null?c.rsi_14.toFixed(1):"—"}</td><td>${c.stop_1_5x!==null?"$"+c.stop_1_5x.toFixed(2):"—"}</td><td>${c.recommended_shares??"—"}</td><td>${discScanButton(c.ticker)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    ` : `<div class="hud-card subcard" style="margin-bottom:14px;"><div class="hc-sub">Select a universe and click SCAN UNIVERSE to rank setups deterministically and generate grounded trade ideas. Click any idea card, candidate row or saved-log row to deep analyze that ticker.</div></div>`}
+    <div class="hud-card subcard">
+      <div class="subcard-head">Saved Exploration Log · ${state.discHistory.length} idea(s) · click any row to deep analyze · audited ideas queue as series=discovery (5d vs momentum_20d)</div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Date</th><th>Ticker</th><th>Setup</th><th>Bias</th><th>Conv</th><th>Entry</th><th>Stop 1.5x</th><th>Audit</th><th>Model</th><th>Deep Scan</th></tr></thead>
+        <tbody>${state.discHistory.map((h) => `<tr class="${rowCls(h.ticker)}" data-sym="${esc(h.ticker)}" title="Click to deep analyze ${esc(h.ticker)}">
+          <td>${esc(h.as_of_date)}</td><td><strong>${esc(h.ticker)}</strong></td><td>${esc(h.setup_type)}</td>
+          <td><span class="pill ${esc(h.bias)}">${esc(h.bias)}</span></td>
+          <td>${Math.round(Number(h.conviction)*100)}%</td>
+          <td>${h.entry_close!==null?"$"+Number(h.entry_close).toFixed(2):"—"}</td>
+          <td>${h.stop_1_5x!==null?"$"+Number(h.stop_1_5x).toFixed(2):"—"}</td>
+          <td><span class="pill ${h.audit_passed?"pass":"fail"}">${h.audit_passed?"PASS":"FLAG"}</span></td>
+          <td>${esc(h.model_slug||"—")}</td>
+          <td>${discScanButton(h.ticker)}</td>
+        </tr>`).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);">No saved discovery ideas yet.</td></tr>`}</tbody>
+      </table></div>
+    </div>
+  `;
+}
+
+function renderTrack() {
+  const cards = state.data.scorecards;
+  const ciText = (c) => (c.ci_low !== null && c.ci_high !== null ? `${fmtPct(c.ci_low)}–${fmtPct(c.ci_high)}` : "n/a");
+  const baselineText = (c, key) => (c.baselines && c.baselines[key] !== undefined ? fmtPct(c.baselines[key]) : "n/a");
+  return `
+    <h1 class="panel-title">TRACK RECORD <span class="accent">//</span> SCORECARDS</h1>
+    <div class="idea-grid">
+      ${cards.map((c) => `<div class="hud-card subcard">
+        <div class="subcard-head">${esc(c.series)} · ${c.horizon_days}D HORIZON (${c.n_resolved}/${c.n_predictions})</div>
+        <div class="kpi-grid-3">
+          <div class="kpi-box"><div class="k-label">Accuracy</div><div class="k-val">${fmtPct(c.accuracy)}</div></div>
+          <div class="kpi-box"><div class="k-label">Brier</div><div class="k-val">${c.brier!==null?c.brier.toFixed(3):"n/a"}</div></div>
+          <div class="kpi-box"><div class="k-label">Log Loss</div><div class="k-val">${c.log_loss!==null?c.log_loss.toFixed(3):"n/a"}</div></div>
+        </div>
+        <div class="hc-sub" style="margin-top:6px;">
+          Momentum 20d baseline: <strong>${baselineText(c, "momentum_20d")}</strong> &nbsp;·&nbsp;
+          95% CI: <strong>${ciText(c)}</strong> &nbsp;·&nbsp;
+          Signed accuracy: <strong>${fmtPct(c.signed_accuracy)}</strong>
+        </div>
+        <div class="hc-sub" style="margin-top:6px;">${esc(c.note)}</div>
+      </div>`).join("")}
+    </div>
+  `;
+}
+
+function renderDetails() {
+  const r = state.data.latest_run;
+  if (!r) return `<h1 class="panel-title">DECISION DETAILS</h1><div class="hud-card subcard"><div class="hc-sub">No research run stored for ${esc(state.ticker)} under the current filter.</div></div>`;
+  return `
+    <h1 class="panel-title">${esc(r.ticker)} <span class="accent">//</span> DECISION DETAILS</h1>
+    <div class="kpi-grid-4">
+      <div class="hud-card kpi-box"><div class="k-label">Audit Gate</div><div class="k-val" style="color:${r.audit_passed?"var(--up)":"var(--down)"};">${r.audit_passed?"PASS":"FAIL"}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Numeric Pass Rate</div><div class="k-val">${fmtPct(r.audit_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Drafts Audited</div><div class="k-val">${r.audit_attempts??"—"}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Confidence</div><div class="k-val">${r.memo.view_confidence!==null?fmtPct(r.memo.view_confidence,0):"n/a"}</div></div>
+    </div>
+    <div class="hud-card subcard" style="margin-bottom:12px;">
+      <div class="subcard-head">Thesis Summary</div>
+      <div style="font-size:13px;line-height:1.55;">${esc(r.memo.thesis_summary)}</div>
+    </div>
+    <div class="idea-grid">
+      <div class="hud-card subcard" style="border-top:3px solid var(--up);"><div class="subcard-head">Bull Case</div><ul>${r.memo.bull_case.map((x)=>`<li style="font-size:12px;margin-bottom:5px;">${esc(x)}</li>`).join("")}</ul></div>
+      <div class="hud-card subcard" style="border-top:3px solid var(--down);"><div class="subcard-head">Bear Case</div><ul>${r.memo.bear_case.map((x)=>`<li style="font-size:12px;margin-bottom:5px;">${esc(x)}</li>`).join("")}</ul></div>
+    </div>
+    <div class="hud-card subcard">
+      <div class="subcard-head">Numeric Claims Verified by Auditor (${r.memo.claims.length})</div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Metric ID</th><th>Claimed</th><th>Unit</th><th>Supported</th><th>Matched</th></tr></thead>
+        <tbody>${r.memo.claims.map((c)=>`<tr><td>${esc(c.metric_id)}</td><td>${esc(c.claimed_value)}</td><td>${esc(c.unit)}</td><td><span class="pill ${c.supported?"pass":"fail"}">${c.supported?"YES":"NO"}</span></td><td>${esc(c.matched_metric_id)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </div>
+  `;
+}
+
+function renderDCF() {
+  const s = state.dcf;
+  const res = state.dcfResult;
+  return `
+    <h1 class="panel-title">${esc(state.ticker)} <span class="accent">//</span> SCENARIOS &amp; DCF</h1>
+    <div class="hud-card subcard" style="margin-bottom:12px;">
+      <div class="slider-row">
+        <div class="slider-item"><label><span>ANNUAL FCF GROWTH</span><span class="mono">${Math.round(s.growth*100)}%</span></label><input type="range" id="dcfG" min="-10" max="25" value="${Math.round(s.growth*100)}" /></div>
+        <div class="slider-item"><label><span>DISCOUNT RATE</span><span class="mono">${Math.round(s.discount*100)}%</span></label><input type="range" id="dcfD" min="5" max="20" value="${Math.round(s.discount*100)}" /></div>
+        <div class="slider-item"><label><span>TERMINAL GROWTH</span><span class="mono">${Math.round(s.terminal*100)}%</span></label><input type="range" id="dcfT" min="0" max="5" value="${Math.round(s.terminal*100)}" /></div>
+      </div>
+      <button class="theme-btn" id="dcfCalcBtn" style="border-color:var(--accent);color:var(--accent);">RECALCULATE DCF</button>
+    </div>
+    ${res && !res.error ? `
+      <div class="kpi-grid-3">
+        <div class="hud-card kpi-box"><div class="k-label">Enterprise Value</div><div class="k-val">${fmtMoney(res.enterprise_value)}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">PV Explicit (5y)</div><div class="k-val">${fmtMoney(res.pv_explicit)}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">PV Terminal</div><div class="k-val">${fmtMoney(res.pv_terminal)}</div></div>
+      </div>
+      <div class="hud-card subcard">
+        <div class="subcard-head">Sensitivity Matrix · Enterprise Value</div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>FCF Growth ↓ / Discount →</th>${res.discount_grid.map((d)=>`<th>${(d*100).toFixed(0)}%</th>`).join("")}</tr></thead>
+          <tbody>${res.matrix.map((row)=>`<tr><td><strong>${(row.growth*100).toFixed(0)}%</strong></td>${res.discount_grid.map((d)=>`<td>${fmtMoney(row.values[String(d)])}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table></div>
+      </div>
+    ` : `<div class="hud-card subcard"><div class="hc-sub">${res?.error ? esc(res.error) : "Click RECALCULATE DCF to compute enterprise value from filed FCF."}</div></div>`}
+  `;
+}
+
+function renderHistory() {
+  const runs = state.data.runs;
+  return `
+    <h1 class="panel-title">RUN HISTORY <span class="accent">//</span> ${runs.length} SNAPSHOTS</h1>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Created (UTC)</th><th>Ticker</th><th>Session</th><th>Series</th><th>Status</th><th>Audit</th><th>Pass Rate</th><th>Drafts</th><th>Model</th></tr></thead>
+      <tbody>${runs.map((r)=>`<tr>
+        <td>${esc(r.created_at)}</td><td><strong>${esc(r.ticker)}</strong></td><td>${esc(r.as_of_session)}</td>
+        <td>${esc(r.series)}</td><td>${esc(r.status)}</td>
+        <td><span class="pill ${r.audit_passed?"pass":"fail"}">${r.audit_passed?"PASS":"FAIL"}</span></td>
+        <td>${fmtPct(r.pass_rate)}</td><td>${r.attempts??"—"}</td><td>${esc(r.model)}</td>
+      </tr>`).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--muted);">No research runs found.</td></tr>`}</tbody>
+    </table></div>
+  `;
+}
+
+function renderMain() {
+  const d = state.data;
+  if (!d) return;
+  document.getElementById("hdrEquity").textContent = "$" + Number(d.system.account_equity).toLocaleString();
+  document.getElementById("hdrModel").textContent = d.system.live_ready ? d.system.model.toUpperCase() : "OFFLINE STUB";
+  document.getElementById("analyzeBtn").textContent = `⚡ INITIATE AI ANALYSIS & AUDIT: ${d.ticker}`;
+  document.getElementById("analyzeBtn").disabled = !d.system.live_ready;
+  document.getElementById("aiOnlyToggle").checked = d.ai_only;
+  document.getElementById("audCheck").textContent = d.latest_run ? (d.latest_run.audit_passed ? "VERIFIED" : "FLAGGED") : "ARMED";
+
+  renderWatchlist();
+  const panel = document.getElementById("mainPanel");
+  const views = { today: renderToday, pq: renderPQ, discovery: renderDiscovery, track: renderTrack, details: renderDetails, dcf: renderDCF, history: renderHistory };
+  panel.innerHTML = (views[state.tab] || renderToday)();
+
+  if (state.tab === "pq") {
+    ["Ticker", "Series", "Call", "Status", "Model"].forEach((k) => {
+      const el = document.getElementById("pq" + k);
+      if (el) el.onchange = () => { state.pqFilter[k.toLowerCase()] = el.value; renderMain(); };
+    });
+  }
+  if (state.tab === "discovery") {
+    const uEl = document.getElementById("discUniverse");
+    const cEl = document.getElementById("discCustom");
+    const oEl = document.getElementById("discOffline");
+    if (uEl) uEl.onchange = () => { state.discConfig.universe = uEl.value; renderMain(); };
+    if (cEl) cEl.oninput = () => { state.discConfig.custom = cEl.value; };
+    if (oEl) oEl.onchange = () => { state.discConfig.offline = oEl.checked; };
+    const btn = document.getElementById("discRunBtn");
+    if (btn) btn.onclick = runDiscoveryScan;
+    panel.querySelectorAll(".disc-deep-btn, .disc-view-btn, .disc-retry-btn").forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        runDeepAnalyze(b.dataset.sym);
+      };
+    });
+    panel.querySelectorAll(".disc-row-click").forEach((row) => {
+      row.onclick = () => runDeepAnalyze(row.dataset.sym);
+    });
+  }
+  if (state.tab === "dcf") {
+    const bind = (id, key) => { const el = document.getElementById(id); if (el) el.oninput = () => { state.dcf[key] = Number(el.value) / 100; renderMain(); }; };
+    bind("dcfG", "growth"); bind("dcfD", "discount"); bind("dcfT", "terminal");
+    const calc = document.getElementById("dcfCalcBtn");
+    if (calc) calc.onclick = runDCF;
+  }
+}
+
+async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly) {
+  state.ticker = ticker.toUpperCase();
+  const qs = new URLSearchParams({ ticker: state.ticker });
+  if (aiOnly !== null) qs.set("ai_only", aiOnly ? "1" : "0");
+  const resp = await fetch(`/api/dashboard?${qs.toString()}`);
+  state.data = await resp.json();
+  state.aiOnly = state.data.ai_only;
+  try {
+    const hResp = await fetch(`/api/discovery_history?ai_only=${state.aiOnly ? "1" : "0"}`);
+    const hData = await hResp.json();
+    state.discHistory = hData.ideas || [];
+  } catch { state.discHistory = []; }
+  renderMain();
+}
+
+function saveDiscoveryState() {
+  try {
+    sessionStorage.setItem("copilot.discovery", JSON.stringify({ discovery: state.discovery, config: state.discConfig }));
+  } catch { /* storage may be unavailable; in-memory state still works */ }
+}
+
+async function runDiscoveryScan() {
+  const universe = document.getElementById("discUniverse").value;
+  const custom = document.getElementById("discCustom").value;
+  const offline = document.getElementById("discOffline").checked;
+  state.discConfig = { universe, custom, offline };
+  saveDiscoveryState();
+  toast(`Running ${offline ? "offline" : "live"} discovery scan...`);
+  const btn = document.getElementById("discRunBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "SCANNING..."; }
+  try {
+    const resp = await fetch("/api/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ universe, custom, offline, top_n: 8 }),
+    });
+    state.discovery = await resp.json();
+    saveDiscoveryState();
+    if (state.discovery.error) {
+      toast("Scan error: " + state.discovery.error);
+      renderMain();
+      return;
+    }
+    if (Array.isArray(state.discovery.history)) {
+      state.discHistory = state.aiOnly
+        ? state.discovery.history.filter((h) => h.model_slug && h.model_slug !== "stub")
+        : state.discovery.history;
+    }
+    const queued = state.discovery.predictions_recorded ?? 0;
+    const dup = state.discovery.predictions_duplicate ?? 0;
+    toast(`Discovery scan complete (${state.discovery.saved_count ?? 0} idea(s) logged, ${queued} prediction(s) queued for 5d scoring${dup ? `, ${dup} already recorded` : ""}).`);
+    await loadDashboard(state.ticker, state.aiOnly);
+    return;
+  } catch (err) {
+    toast("Scan failed: " + err);
+  }
+  renderMain();
+}
+
+async function runDCF() {
+  const resp = await fetch("/api/dcf", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ticker: state.ticker,
+      growth_rate: state.dcf.growth,
+      discount_rate: state.dcf.discount,
+      terminal_growth_rate: state.dcf.terminal,
+    }),
+  });
+  state.dcfResult = await resp.json();
+  renderMain();
+}
+
+document.getElementById("tabBar").querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.tab = btn.dataset.tab;
+    renderMain();
+  };
+});
+
+document.getElementById("aiOnlyToggle").onchange = (e) => loadDashboard(state.ticker, e.target.checked);
+
+document.getElementById("tickerSearch").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.value.trim()) {
+    loadDashboard(e.target.value.trim().toUpperCase(), state.aiOnly);
+    e.target.value = "";
+  }
+});
+
+document.getElementById("themeToggle").onclick = () => {
+  const html = document.documentElement;
+  const next = html.getAttribute("data-theme") === "light" ? "dark" : "light";
+  html.setAttribute("data-theme", next);
+  document.getElementById("themeToggle").textContent = next === "light" ? "DARK" : "LIGHT";
+  document.getElementById("hudSub").textContent = `// HUD-V4.2 [${next.toUpperCase()} MODE] · US EQUITIES`;
+};
+
+document.getElementById("analyzeBtn").onclick = async () => {
+  const sym = state.ticker;
+  const btn = document.getElementById("analyzeBtn");
+  btn.disabled = true;
+  btn.textContent = `⏳ ANALYZING ${sym}…`;
+  toast(`Initiating live AI analysis for ${sym}...`);
+  try {
+    const resp = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticker: sym }),
+    });
+    let out = {};
+    try { out = await resp.json(); } catch { out = {}; }
+    if (out.error) {
+      toast("Analysis error: " + out.error);
+    } else {
+      const st = out.result?.status || "recorded";
+      if (st === "duplicate") toast(`${sym} already has a weekly call for the ${out.result?.session || "current"} cycle — no duplicate prediction recorded.`);
+      else if (st === "recorded") toast(`Analysis complete for ${sym} (recorded for ${out.result?.session || "latest session"}).`);
+      else toast(`Analysis for ${sym} not accepted (${st}). See Run History for details.`);
+      await loadDashboard(sym, state.aiOnly);
+    }
+  } catch (err) {
+    toast("Analysis error: " + err);
+  } finally {
+    if (btn.isConnected) {
+      btn.disabled = !(state.data && state.data.system.live_ready);
+      btn.textContent = `⚡ INITIATE AI ANALYSIS & AUDIT: ${state.ticker}`;
+    }
+  }
+};
+
+document.getElementById("demoBtn").onclick = async () => {
+  toast("Loading offline demo fixtures...");
+  const resp = await fetch("/api/demo", { method: "POST" });
+  const out = await resp.json();
+  if (out.error) toast("Demo error: " + out.error);
+  else { toast(`Loaded ${out.n_predictions} predictions.`); await loadDashboard(state.ticker, false); }
+};
+
+try {
+  const saved = JSON.parse(sessionStorage.getItem("copilot.discovery") || "null");
+  if (saved && saved.discovery && saved.discovery.report) {
+    state.discovery = saved.discovery;
+    if (saved.config) {
+      const cfg = { ...state.discConfig, ...saved.config };
+      if (cfg.universe !== "custom") cfg.universe = "extended"; // migrate legacy "watchlist" scans
+      state.discConfig = cfg;
+    }
+  }
+} catch { /* ignore corrupt session state */ }
+loadDashboard("NVDA", null);
+</script>
+</body>
+</html>

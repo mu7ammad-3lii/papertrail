@@ -1,0 +1,511 @@
+"""LLM client wrapper: OpenRouter via the OpenAI SDK, with stub mode + call logging.
+
+Design rules
+------------
+* LLMs only *interpret* structured JSON. Every number they see comes from the
+  deterministic :class:`~copilot.schemas.agents.EvidencePacket`.
+* Requests ask for JSON objects, validate against a Pydantic schema, and retry
+  with the validation error fed back to the model (bounded retries).
+* The OpenRouter request sets ``provider.data_collection = "deny"`` (privacy
+  guardrail) unless disabled in settings.
+* Each call records model slug, prompt version, generation id, token usage and
+  cost. Live calls are appended as JSONL to ``<data_dir>/logs/llm_calls.jsonl``.
+* In stub mode (no API key, ``LLM_STUB_MODE=true``, or ``stub=True``) responses
+  are produced deterministically from the payload, so the entire graph runs in
+  offline tests without any keys or network access.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, Generic, Literal, TypeGuard, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from copilot.config import Settings, get_settings
+from copilot.schemas.agents import (
+    AgentMemo,
+    DebateArgument,
+    NumericClaim,
+    WorkerAnalysis,
+)
+
+PROMPT_VERSION = "v1"
+ModelRole = Literal["cheap", "strong"]
+T = TypeVar("T", bound=BaseModel)
+
+
+class LLMError(RuntimeError):
+    """Raised when the LLM cannot produce a schema-valid response."""
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    """Strip surrounding ```json ... ``` markdown fences if a model emits them."""
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
+def payload_hash(payload: Any) -> str:
+    """Stable SHA-256 hash of a JSON-serializable payload (for replay/audit logs)."""
+    blob = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class LLMCallMeta:
+    role: str
+    model: str
+    prompt_version: str
+    stub: bool
+    generation_id: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cost_usd: float | None = None
+    latency_ms: float | None = None
+    temperature: float | None = None
+    attempts: int = 1
+    payload_hash: str | None = None
+    schema: str | None = None
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class LLMResult(Generic[T]):
+    parsed: T
+    meta: LLMCallMeta
+    raw_text: str = ""
+
+
+class LLMClient:
+    """Structured-output wrapper for OpenRouter, Google AI Studio, and deterministic stubs."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        stub: bool | None = None,
+        stub_flaw: bool = False,
+        usage_log_path: Path | str | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        if stub is None:
+            key = self.settings.gemini_api_key if self.settings.active_llm_provider == "google" else self.settings.openrouter_api_key
+            stub = bool(self.settings.llm_stub_mode) or not bool(key)
+        self.stub = bool(stub)
+        #: When True, stub memo output plants one wrong claim + one ungrounded number
+        #: (used to exercise the auditor's regenerate loop in tests).
+        self.stub_flaw = stub_flaw
+        self.calls: list[LLMCallMeta] = []
+        if usage_log_path is not None:
+            self.usage_log_path: Path | None = Path(usage_log_path)
+        elif not self.stub:
+            self.usage_log_path = self.settings.data_dir / "logs" / "llm_calls.jsonl"
+        else:
+            self.usage_log_path = None
+        self._client: Any | None = None
+
+    # ------------------------------------------------------------------ #
+    def _openai(self) -> Any:
+        if self._client is None:
+            from openai import OpenAI  # lazy import: not needed in stub mode
+
+            google = self.settings.active_llm_provider == "google"
+            api_key = self.settings.gemini_api_key if google else self.settings.openrouter_api_key
+            if not api_key:
+                key_name = "GEMINI_API_KEY" if google else "OPENROUTER_API_KEY"
+                raise LLMError(
+                    f"{key_name} is not configured (set LLM_STUB_MODE=true for offline runs)"
+                )
+            base_url = self.settings.gemini_base_url if google else self.settings.openrouter_base_url
+            self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=self.settings.llm_timeout_seconds)
+        return self._client
+
+    def _model_for(self, role: ModelRole) -> str:
+        if self.settings.active_llm_provider == "google":
+            model = self.settings.gemini_model_strong if role == "strong" else self.settings.gemini_model_cheap
+        else:
+            model = self.settings.openrouter_model_strong if role == "strong" else self.settings.openrouter_model_cheap
+        if not model:
+            provider_label = "Google" if self.settings.active_llm_provider == "google" else "OpenRouter"
+            raise LLMError(f"no {provider_label} model slug configured for role {role!r}")
+        return model
+
+    def _record(self, meta: LLMCallMeta) -> None:
+        self.calls.append(meta)
+        if self.usage_log_path is not None:
+            try:
+                self.usage_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.usage_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(meta.to_dict()) + "\n")
+            except OSError:
+                pass  # logging must never break a research run
+
+    # ------------------------------------------------------------------ #
+    def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        payload: dict[str, Any],
+        schema: type[T],
+        role: ModelRole = "cheap",
+        temperature: float = 0.0,
+        prompt_version: str = PROMPT_VERSION,
+        max_retries: int = 2,
+    ) -> LLMResult[T]:
+        """Request a JSON object matching ``schema``; validate; retry with feedback."""
+        p_hash = payload_hash(payload)
+        if self.stub:
+            parsed = stub_complete(schema, payload, flaw=self.stub_flaw)
+            meta = LLMCallMeta(
+                role=role,
+                model="stub",
+                prompt_version=prompt_version,
+                stub=True,
+                generation_id=f"stub-{p_hash[:12]}",
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                latency_ms=0.0,
+                temperature=temperature,
+                payload_hash=p_hash,
+                schema=schema.__name__,
+            )
+            self._record(meta)
+            return LLMResult(parsed=parsed, meta=meta, raw_text=parsed.model_dump_json())
+
+        model = self._model_for(role)
+        client = self._openai()
+        schema_text = json.dumps(schema.model_json_schema(), separators=(",", ":"))
+        messages: list[dict[str, str]] = [
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n\nRespond with a single JSON object matching this JSON schema:\n{schema_text}",
+            },
+            {"role": "user", "content": json.dumps(payload, sort_keys=True, default=str)},
+        ]
+        extra_body: dict[str, Any] = {}
+        if self.settings.active_llm_provider == "openrouter":
+            extra_body["usage"] = {"include": True}
+            if self.settings.llm_deny_data_collection:
+                extra_body["provider"] = {"data_collection": "deny"}
+
+        last_error: str = ""
+        started = time.monotonic()
+        for attempt in range(1, max_retries + 2):
+            t0 = time.monotonic()
+            extra_kwargs: dict[str, Any] = {}
+            if self.settings.llm_max_tokens is not None:
+                extra_kwargs["max_tokens"] = self.settings.llm_max_tokens
+            if self.settings.llm_reasoning_effort:
+                extra_kwargs["reasoning_effort"] = self.settings.llm_reasoning_effort
+            elif self.settings.active_llm_provider == "google":
+                extra_kwargs["reasoning_effort"] = "low"
+            if extra_body:
+                extra_kwargs["extra_body"] = extra_body
+            try:
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=messages,  # type: ignore[arg-type]
+                    temperature=temperature,
+                    response_format={"type": "json_object"},
+                    **extra_kwargs,
+                )
+            except Exception as exc:  # noqa: BLE001 — SDK/network errors → retry then fail
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt <= max_retries:
+                    time.sleep(min(2.0 ** (attempt - 1) * 0.5, 4.0))
+                    continue
+                provider_label = "Google" if self.settings.active_llm_provider == "google" else "OpenRouter"
+                raise LLMError(f"{provider_label} request failed for {model}: {last_error}") from exc
+            latency_ms = (time.monotonic() - t0) * 1000.0
+            raw_text = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+            usage = getattr(resp, "usage", None)
+            cost = getattr(usage, "cost", None)
+            if cost is None and usage is not None:
+                extra = getattr(usage, "model_extra", None) or {}
+                cost = extra.get("cost")
+            meta = LLMCallMeta(
+                role=role,
+                model=model,
+                prompt_version=prompt_version,
+                stub=False,
+                generation_id=getattr(resp, "id", None),
+                prompt_tokens=getattr(usage, "prompt_tokens", None),
+                completion_tokens=getattr(usage, "completion_tokens", None),
+                cost_usd=float(cost) if cost is not None else None,
+                latency_ms=latency_ms,
+                temperature=temperature,
+                attempts=attempt,
+                payload_hash=p_hash,
+                schema=schema.__name__,
+            )
+            try:
+                data = json.loads(_strip_json_fences(raw_text))
+                parsed = schema.model_validate(data)
+            except (json.JSONDecodeError, ValidationError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                meta.attempts = attempt
+                self._record(meta)
+                if attempt <= max_retries:
+                    messages.append({"role": "assistant", "content": raw_text or "{}"})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": f"Your previous response was invalid: {last_error}. Return only a corrected JSON object.",
+                        }
+                    )
+                    continue
+                raise LLMError(
+                    f"LLM output failed validation after {attempt} attempt(s): {last_error}"
+                ) from exc
+            self._record(meta)
+            _ = started
+            return LLMResult(parsed=parsed, meta=meta, raw_text=raw_text)
+        raise LLMError(f"LLM request failed: {last_error}")  # pragma: no cover - loop always returns/raises
+
+
+# --------------------------------------------------------------------------- #
+# Deterministic stub responses (offline tests / demos without keys)
+# --------------------------------------------------------------------------- #
+_STUB_CITATION_PRIORITY: tuple[str, ...] = (
+    "fund.revenue",
+    "fund.net_income",
+    "ratio.net_margin",
+    "ratio.roe",
+    "ratio.current_ratio",
+    "ratio.net_debt_to_ebitda",
+    "risk.annualized_vol",
+    "risk.max_drawdown",
+    "risk.beta",
+    "tech.daily.rsi_14",
+    "tech.daily.close",
+)
+
+
+def _is_number(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _stub_worker_analysis(payload: dict[str, Any]) -> WorkerAnalysis:
+    worker = str(payload.get("worker", "fundamental"))
+    metrics: dict[str, Any] = payload.get("metrics", {}) or {}
+    warnings: list[str] = list(payload.get("warnings", []) or [])
+    numeric = [(k, v) for k, v in metrics.items() if _is_number(v)]
+    numeric.sort(key=lambda kv: kv[0])
+    observations = [f"{k} = {v:.4g} (see EvidencePacket)" for k, v in numeric[:8]]
+    if not observations:
+        observations = ["No quantitative metrics were available for this worker; treat as a data gap."]
+    summary = (
+        f"{payload.get('ticker', '?')} {worker} snapshot with {len(metrics)} deterministic metric(s); "
+        f"{len(warnings)} data warning(s). Interpretation is strictly bounded by the EvidencePacket."
+    )
+    flags = warnings[:5]
+    return WorkerAnalysis(
+        worker=worker,  # type: ignore[arg-type]
+        summary=summary,
+        observations=observations,
+        flags=flags,
+    )
+
+
+def _stub_debate_argument(payload: dict[str, Any]) -> DebateArgument:
+    side = str(payload.get("side", "bull"))
+    metrics: dict[str, Any] = payload.get("metrics", {}) or {}
+    if side == "bull":
+        points = [
+            "Fundamental quality metrics (ratio.net_margin, ratio.roe) support the constructive case."
+            if "ratio.net_margin" in metrics
+            else "Balance-sheet liquidity (ratio.current_ratio) limits downside risk."
+            if "ratio.current_ratio" in metrics
+            else "Deterministic signals are mixed; the constructive case rests on data coverage.",
+            "Trend and momentum metrics in tech.* are interpreted with the risk limits (risk.stop_1_5x).",
+        ]
+        rebuttals = ["Acknowledge that volatility (risk.annualized_vol) can compress the risk budget."]
+    else:
+        points = [
+            "Valuation and cyclicality are not evidenced in the packet beyond the reported fundamentals."
+            if "fund.revenue" in metrics
+            else "The packet lacks sufficient fundamental anchors; treat conclusions as low-confidence.",
+            "Risk metrics (risk.max_drawdown, risk.annualized_vol) show the downside is non-trivial.",
+        ]
+        rebuttals = [
+            "Acknowledge that cash conversion (ratio.cash_conversion) can mitigate balance-sheet concerns."
+        ]
+    return DebateArgument(side="bull" if side == "bull" else "bear", points=points, rebuttals=rebuttals)
+
+
+def _fmt(value: float) -> str:
+    return f"{value:.2f}"
+
+
+def _stub_directional_view(metrics: dict[str, Any]) -> tuple[str, float]:
+    """Deterministic stub stance: a simple, documented technical composite (stub mode only).
+
+    ``score`` adds +1/-1 for an up/down daily trend, +1/-1 for an up/down weekly trend,
+    +0.5 if RSI(14) >= 55 (-0.5 if <= 45) and +0.5 if close > EMA200 (-0.5 otherwise).
+    ``score >= 1`` -> up, ``score <= -1`` -> down, else flat. Confidence = 0.5 + 0.1*|score|
+    (capped at 0.9); 0.4 for flat when no technical metrics exist.
+    """
+    score = 0.0
+    terms = 0
+    for key in ("tech.daily.trend", "tech.weekly.trend"):
+        trend = metrics.get(key)
+        if trend in ("up", "down"):
+            score += 1.0 if trend == "up" else -1.0
+            terms += 1
+    rsi = metrics.get("tech.daily.rsi_14")
+    if _is_number(rsi):
+        terms += 1
+        if rsi >= 55:
+            score += 0.5
+        elif rsi <= 45:
+            score -= 0.5
+    close = metrics.get("tech.daily.close")
+    ema200 = metrics.get("tech.daily.ema_200")
+    if _is_number(close) and _is_number(ema200):
+        terms += 1
+        score += 0.5 if close > ema200 else -0.5
+    if terms == 0:
+        return "flat", 0.4
+    if score >= 1.0:
+        direction = "up"
+    elif score <= -1.0:
+        direction = "down"
+    else:
+        direction = "flat"
+    return direction, round(min(0.9, 0.5 + 0.1 * abs(score)), 2)
+
+
+def _stub_memo(payload: dict[str, Any], *, flaw: bool) -> AgentMemo:
+    packet: dict[str, Any] = payload.get("packet", {}) or {}
+    metrics: dict[str, Any] = packet.get("metrics", {}) or {}
+    news: list[dict[str, Any]] = packet.get("news", []) or []
+    ticker = str(payload.get("ticker") or packet.get("ticker") or "UNKNOWN")
+    as_of = payload.get("as_of") or packet.get("as_of_date")
+    feedback: list[str] = payload.get("audit_feedback", []) or []
+
+    available = [
+        (k, float(metrics[k])) for k in _STUB_CITATION_PRIORITY if k in metrics and _is_number(metrics[k])
+    ]
+    chosen = available[:5]
+    claims: list[NumericClaim] = []
+    for metric_id, value in chosen:
+        claims.append(NumericClaim(metric_id=metric_id, claimed_value=round(value, 2)))
+
+    vol = metrics.get("risk.annualized_vol")
+    thesis = f"{ticker} research snapshot (directional research evaluation only, not investment advice)."
+    if _is_number(vol):
+        thesis += f" Trailing annualized volatility (risk.annualized_vol) is {float(vol) * 100:.1f}%."
+    thesis += (
+        " The deterministic packet combines EDGAR fundamentals, multi-timeframe technicals, "
+        "risk limits and timestamped disclosures; conclusions are bounded by those inputs."
+    )
+
+    bull_case = [
+        f"Fundamental anchors in fund.* and ratio.* describe the earnings and balance-sheet profile of {ticker}.",
+        "Technical context (tech.daily.*, tech.weekly.*) and support/resistance levels frame the entry zone.",
+    ]
+    bear_case = [
+        "Risk metrics (risk.annualized_vol, risk.max_drawdown) bound how much adverse movement is tolerable.",
+        "Disclosures and news flow (news.*) can invalidate the directional expectation quickly.",
+    ]
+
+    rsi = metrics.get("tech.daily.rsi_14")
+    conflicts: list[str] = []
+    if _is_number(rsi) and (float(rsi) >= 70.0 or float(rsi) <= 30.0):
+        conflicts.append("Daily momentum (tech.daily.rsi_14) is stretched relative to its recent range.")
+    if not conflicts:
+        conflicts.append("No material conflict flagged by the deterministic screens; monitor data warnings.")
+
+    risk_limits: list[str] = [
+        "Position sizing is an illustrative research cap derived from risk.stop_1_5x and risk.recommended_shares.",
+        "Directional expectations are research-evaluation labels only; no order execution or advice is implied.",
+    ]
+    if "risk.position_pct" in metrics and _is_number(metrics["risk.position_pct"]):
+        risk_limits.append(
+            "Illustrative position share is bounded by the configured max position percentage."
+        )
+
+    news_ids = [str(n.get("id")) for n in news[:2] if n.get("id")]
+    citation_candidates: list[str | None] = [
+        *[k for k, _ in chosen],
+        "risk.annualized_vol" if _is_number(vol) else None,
+        *news_ids,
+    ]
+    citations: list[str] = list(dict.fromkeys(c for c in citation_candidates if c))
+
+    if flaw and not feedback:
+        # Planted errors for auditor tests: one wrong structured claim + one ungrounded prose number.
+        if claims:
+            first = claims[0]
+            claims[0] = first.model_copy(
+                update={"claimed_value": round(first.claimed_value * 1.5 + 0.1234, 2)}
+            )
+        thesis += " A fabricated margin of 12.34% is included for testing."
+
+    as_of_date: date | None = None
+    if as_of:
+        try:
+            as_of_date = date.fromisoformat(str(as_of)[:10])
+        except ValueError:
+            as_of_date = None
+
+    view, view_confidence = _stub_directional_view(metrics)
+
+    return AgentMemo(
+        ticker=ticker,
+        as_of_date=as_of_date,
+        thesis_summary=thesis,
+        bull_case=bull_case,
+        bear_case=bear_case,
+        conflicts=conflicts,
+        risk_limits=risk_limits,
+        citations=citations,
+        claims=claims,
+        directional_view=view,  # type: ignore[arg-type]
+        view_confidence=view_confidence,
+        model_meta={
+            "stub": True,
+            "flawed": bool(flaw and not feedback),
+            "audit_feedback_applied": bool(feedback),
+            "directional_view": view,
+        },
+    )
+
+
+def stub_complete(schema: type[T], payload: dict[str, Any], *, flaw: bool = False) -> T:
+    """Deterministic schema-valid response derived purely from ``payload``."""
+    name = schema.__name__
+    if schema is WorkerAnalysis or name == "WorkerAnalysis":
+        return _stub_worker_analysis(payload)  # type: ignore[return-value]
+    if schema is DebateArgument or name == "DebateArgument":
+        return _stub_debate_argument(payload)  # type: ignore[return-value]
+    if schema is AgentMemo or name == "AgentMemo":
+        return _stub_memo(payload, flaw=flaw)  # type: ignore[return-value]
+    raise LLMError(f"stub_complete has no canned response for schema {name}")
+
+
+__all__ = [
+    "LLMCallMeta",
+    "LLMClient",
+    "LLMError",
+    "LLMResult",
+    "PROMPT_VERSION",
+    "payload_hash",
+    "stub_complete",
+]
