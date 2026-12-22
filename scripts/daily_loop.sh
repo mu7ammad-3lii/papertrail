@@ -18,5 +18,6 @@ LOG=data/logs/paper_loop.log
   .venv/bin/python -m copilot.predict.loop --mode run "$@" 2>&1
   rc=$?
   echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) paper loop exit=$rc ==="
+  exit "$rc"
 } | tee -a "$LOG"
 exit "${PIPESTATUS[0]}"
