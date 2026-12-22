@@ -202,10 +202,12 @@ def load_paper_data(
             if child.suffix.lower() not in {".md", ".json", ".pdf"} or not child.is_file():
                 continue
             stem = child.stem
+            if not (stem.startswith("daily_") or stem.startswith("weekly_")):
+                continue
             bucket = stems.setdefault(stem, {"name": stem, "files": {}})
             bucket["files"][child.suffix.lower().lstrip(".")] = child.name
         for stem, bucket in stems.items():
-            kind = "weekly" if stem.startswith("weekly_") else ("daily" if stem.startswith("daily_") else "other")
+            kind = "weekly" if stem.startswith("weekly_") else "daily"
             reports.append({"name": stem, "kind": kind, "files": bucket["files"]})
         reports.sort(key=lambda r: r["name"], reverse=True)
         reports = reports[:report_limit]

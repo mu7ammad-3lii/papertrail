@@ -860,6 +860,8 @@ def test_load_paper_data_missing_and_populated(tmp_path: Path) -> None:
     write_daily_report(
         store, session=session, market_provider=market, output_dir=reports_dir, settings=settings, now_utc=NOW
     )
+    # Non-bundle JSON in the reports directory (e.g. the golden replay report) is ignored.
+    (reports_dir / "golden_eval.json").write_text("{}", encoding="utf-8")
     write_weekly_report(
         store, week_end=date(2026, 12, 18), market_provider=market, output_dir=reports_dir, settings=settings, now_utc=NOW
     )
