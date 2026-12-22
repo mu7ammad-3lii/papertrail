@@ -19,6 +19,7 @@ import pandas as pd
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.predict.contract import event_entry_session
+from copilot.predict.paper import paper_summary
 from copilot.predict.runner import (
     Providers,
     default_providers,
@@ -176,6 +177,168 @@ def latest_run(data: DashboardData, ticker: str) -> ResearchRunRecord | None:
         if run.ticker == wanted:
             return run
     return None
+
+
+def load_paper_data(
+    db_path: Path | str,
+    *,
+    settings: Settings | None = None,
+    report_dir: Path | str | None = None,
+    report_limit: int = 20,
+) -> dict[str, Any]:
+    """Read-only snapshot of the virtual paper-trading loop for the HUD/Streamlit.
+
+    Never creates or modifies the database: a missing file yields ``exists=False``.
+    Reports are listed from the deterministic output directory (Markdown/JSON/PDF
+    bundles written by ``copilot.predict.loop`` or ``copilot.predict.reports``).
+    """
+    settings = settings or get_settings()
+    path = Path(db_path)
+    out_dir = Path(report_dir) if report_dir is not None else settings.data_dir / "reports"
+    reports: list[dict[str, Any]] = []
+    if out_dir.is_dir():
+        stems: dict[str, dict[str, Any]] = {}
+        for child in sorted(out_dir.iterdir(), key=lambda p: p.name):
+            if child.suffix.lower() not in {".md", ".json", ".pdf"} or not child.is_file():
+                continue
+            stem = child.stem
+            bucket = stems.setdefault(stem, {"name": stem, "files": {}})
+            bucket["files"][child.suffix.lower().lstrip(".")] = child.name
+        for stem, bucket in stems.items():
+            kind = "weekly" if stem.startswith("weekly_") else ("daily" if stem.startswith("daily_") else "other")
+            reports.append({"name": stem, "kind": kind, "files": bucket["files"]})
+        reports.sort(key=lambda r: r["name"], reverse=True)
+        reports = reports[:report_limit]
+
+    if not path.exists():
+        return {
+            "exists": False,
+            "db_path": str(path),
+            "summary": None,
+            "scans": [],
+            "call_attempts": [],
+            "orders": [],
+            "skips": [],
+            "fills": [],
+            "closes": [],
+            "positions": [],
+            "report_dir": str(out_dir),
+            "reports": reports,
+        }
+
+    store = CopilotStore(path)
+    summary = paper_summary(store)
+    scans = [
+        {
+            "scan_id": s.scan_id,
+            "as_of_session": s.as_of_session.isoformat(),
+            "pool_name": s.pool_name,
+            "pool_size": s.pool_size,
+            "call_slots": s.call_slots,
+            "screened": s.screened,
+            "selected": list(s.selected),
+            "ranking": list(s.ranking),
+            "warnings": list(s.warnings),
+            "created_at": s.created_at.isoformat(),
+        }
+        for s in store.list_pool_scans(limit=10)
+    ]
+    attempts = [
+        {
+            "attempt_id": a.attempt_id,
+            "ticker": a.ticker,
+            "as_of_session": a.as_of_session.isoformat(),
+            "series": a.series,
+            "status": a.status,
+            "audit_passed": a.audit_passed,
+            "error": a.error,
+            "prediction_id": a.prediction_id,
+            "created_at": a.created_at.isoformat(),
+        }
+        for a in store.list_call_attempts(limit=300)
+    ]
+    orders = [
+        {
+            "order_id": o.order_id,
+            "cohort": o.cohort,
+            "prediction_id": o.prediction_id,
+            "ticker": o.ticker,
+            "side": o.side,
+            "signal_session": o.signal_session.isoformat(),
+            "planned_entry_session": o.planned_entry_session.isoformat(),
+            "planned_exit_session": o.planned_exit_session.isoformat(),
+            "quantity": o.quantity,
+            "ref_price": o.ref_price,
+            "reason": o.reason,
+        }
+        for o in store.list_paper_orders(limit=400)
+    ]
+    skips = [
+        {"order_id": s.order_id, "reason": s.reason, "recorded_at": s.recorded_at.isoformat()}
+        for s in store.list_paper_order_skips()
+    ]
+    fills = [
+        {
+            "fill_id": f.fill_id,
+            "order_id": f.order_id,
+            "cohort": f.cohort,
+            "ticker": f.ticker,
+            "side": f.side,
+            "session": f.session.isoformat(),
+            "quantity": f.quantity,
+            "price": f.price,
+            "notional": f.notional,
+            "slippage_cost": f.slippage_cost,
+            "commission": f.commission,
+        }
+        for f in store.list_paper_fills(limit=400)
+    ]
+    closes = [
+        {
+            "close_id": c.close_id,
+            "position_id": c.position_id,
+            "cohort": c.cohort,
+            "ticker": c.ticker,
+            "side": c.side,
+            "exit_session": c.exit_session.isoformat(),
+            "quantity": c.quantity,
+            "exit_price": c.exit_price,
+            "exit_commission": c.exit_commission,
+            "exit_slippage_cost": c.exit_slippage_cost,
+            "gross_pnl": c.gross_pnl,
+            "net_pnl": c.net_pnl,
+            "return_pct": c.return_pct,
+        }
+        for c in store.list_paper_closes(limit=400)
+    ]
+    positions = [
+        {
+            "position_id": p.position_id,
+            "cohort": p.cohort,
+            "ticker": p.ticker,
+            "side": p.side,
+            "entry_session": p.entry_session.isoformat(),
+            "planned_exit_session": p.planned_exit_session.isoformat(),
+            "quantity": p.quantity,
+            "entry_price": p.entry_price,
+            "entry_commission": p.entry_commission,
+        }
+        for p in store.list_paper_positions(limit=400)
+    ]
+    return {
+        "exists": True,
+        "db_path": str(path),
+        "summary": summary,
+        "scans": scans,
+        "call_attempts": attempts,
+        "orders": orders,
+        "skips": skips,
+        "fills": fills,
+        "closes": closes,
+        "positions": positions,
+        "report_dir": str(out_dir),
+        "reports": reports,
+    }
 
 
 # --------------------------------------------------------------------------- #

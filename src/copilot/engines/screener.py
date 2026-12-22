@@ -78,6 +78,12 @@ EXTENDED_DISCOVERY_UNIVERSE: tuple[str, ...] = (
     *UNTRACKED_DISCOVERY_UNIVERSE,
 )
 
+#: Fixed, pre-registered pool for the autonomous daily paper-trading research loop:
+#: the 10 watchlist names plus the 151 liquid US large caps outside the watchlist
+#: (161 unique tickers). Frozen before any live loop calls: do not edit mid-sample.
+DAILY_TRADING_POOL: tuple[str, ...] = EXTENDED_DISCOVERY_UNIVERSE
+DAILY_TRADING_POOL_VERSION = "us-large-cap-161-v1"
+
 
 class ScreenerCandidate(BaseModel):
     """Deterministic technical, risk, and catalyst snapshot for one screened ticker."""
@@ -310,6 +316,8 @@ def screen_universe(
 
 
 __all__ = [
+    "DAILY_TRADING_POOL",
+    "DAILY_TRADING_POOL_VERSION",
     "EXTENDED_DISCOVERY_UNIVERSE",
     "FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE",
     "UNTRACKED_DISCOVERY_UNIVERSE",

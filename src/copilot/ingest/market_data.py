@@ -140,18 +140,19 @@ class YFinanceProvider:
             raise MarketDataError(f"yfinance returned no data for {ticker}")
         return normalize_prices(raw)
 
-    def prefetch(self, tickers: Iterable[str]) -> None:
+    def prefetch(self, tickers: Iterable[str], *, refresh: bool = False) -> None:
         """Warm the on-disk cache for many tickers with one batched download.
 
-        Only missing/stale cache entries are requested. Any failure is swallowed:
-        :meth:`get_prices` still resolves each ticker individually (cache, stale
-        cache, or fixtures), so prefetching is purely a latency optimisation for
-        broad Discovery scans.
+        Only missing/stale cache entries are requested (unless ``refresh=True``, which
+        re-downloads every requested ticker: the post-close loop uses this so a cache
+        written earlier the same day cannot hide today's close bar). Any failure is
+        swallowed: :meth:`get_prices` still resolves each ticker individually (cache,
+        stale cache, or fixtures), so prefetching is purely a latency optimisation.
         """
         if self.offline:
             return
         symbols = sorted({str(ticker).strip().upper() for ticker in tickers if str(ticker).strip()})
-        needed = [sym for sym in symbols if not self._fresh(self.cache_path(sym))]
+        needed = symbols if refresh else [sym for sym in symbols if not self._fresh(self.cache_path(sym))]
         if not needed:
             return
         try:

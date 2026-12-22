@@ -44,6 +44,7 @@ SCORE_SETTINGS = {
     ("weekly_primary", 1),
     ("event", 5),
     ("event", 1),
+    ("daily_primary", 1),
 }
 
 
@@ -210,7 +211,7 @@ def test_discovery_predictions_resolve_in_5_sessions_and_score_against_momentum(
     assert resolve_pending(store, market_provider=PRICES, settings=SETTINGS) == []
 
     cards = scorecards_from_store(store, market_provider=PRICES, settings=SETTINGS, offline=True)
-    assert len(cards) == 5
+    assert len(cards) == 6
     by_slice = {(c.series, c.horizon_days): c for c in cards}
     assert set(by_slice) == SCORE_SETTINGS
     card = by_slice[(DISCOVERY_SERIES, 5)]

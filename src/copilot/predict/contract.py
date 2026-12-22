@@ -12,6 +12,10 @@ The contract is fixed *before* any prediction is recorded (pre-registration):
   discovery scan (``agents/explorer.py``). Scored at **5 trading days only** (no secondary
   horizon), kept separate from weekly/event calls, and compared with the ``momentum_20d``
   baseline on the scorecard.
+* **Daily series** ``daily_primary`` — the autonomous paper-trading loop's fixed-pool call
+  for one session: one call per selected ticker at the session close, **1 trading day**
+  primary horizon and no secondary horizon, kept separate from the weekly/event/discovery
+  series. Virtual fills/exits live in the paper ledger, not in this outcome log.
 * **Labels** ``{up, flat, down}``: ``flat`` if ``|return| < max(floor, 0.25 * vol20 * sqrt(h))``
   where ``vol20`` is the sample stdev (ddof=1) of the trailing 20 daily simple returns up to
   and including the entry session and ``floor`` is 0.25% for 1 day and 0.75% for 5 days
@@ -42,9 +46,11 @@ from copilot.schemas.predictions import Direction, Outcome, Prediction, Predicti
 
 HORIZON_PRIMARY_DAYS = 5
 HORIZON_SECONDARY_DAYS = 1
+HORIZON_DAILY_DAYS = 1
 PRIMARY_SERIES: PredictionSeries = "weekly_primary"
 EVENT_SERIES: PredictionSeries = "event"
 DISCOVERY_SERIES: PredictionSeries = "discovery"
+DAILY_SERIES: PredictionSeries = "daily_primary"
 
 #: Flat threshold = max(floor, VOL_MULTIPLIER * trailing 20d daily vol * sqrt(h)).
 DEADBAND_VOL_MULTIPLIER = 0.25
@@ -287,8 +293,12 @@ def prediction_from_memo(
     record. The caller (runner) is responsible for checking ``audit.passed`` first.
     """
     ticker = ticker.upper()
-    if series not in (PRIMARY_SERIES, EVENT_SERIES):
+    if series not in (PRIMARY_SERIES, EVENT_SERIES, DAILY_SERIES):
         raise PredictionContractError(f"unknown prediction series {series!r}")
+    if series == DAILY_SERIES and (
+        horizon_primary_days != HORIZON_DAILY_DAYS or horizon_secondary_days is not None
+    ):
+        raise PredictionContractError("daily_primary predictions use a 1-day primary horizon only")
     if packet.ticker.upper() != ticker:
         raise PredictionContractError(f"packet ticker {packet.ticker!r} does not match {ticker!r}")
     if packet.as_of_date != as_of_session:
@@ -297,8 +307,8 @@ def prediction_from_memo(
         )
     if memo.directional_view is None or memo.view_confidence is None:
         raise PredictionContractError("memo is missing directional_view / view_confidence")
-    if series == PRIMARY_SERIES and trigger_news_ids:
-        raise PredictionContractError("weekly_primary predictions must not carry trigger_news_ids")
+    if series in (PRIMARY_SERIES, DAILY_SERIES) and trigger_news_ids:
+        raise PredictionContractError(f"{series} predictions must not carry trigger_news_ids")
 
     direction = Direction(memo.directional_view)
     confidence = float(min(1.0, max(0.0, float(memo.view_confidence))))
@@ -348,6 +358,8 @@ def prediction_from_memo(
     digest = payload_hash(payload)
     if series == PRIMARY_SERIES:
         prediction_id = weekly_prediction_id(ticker, as_of_session)
+    elif series == DAILY_SERIES:
+        prediction_id = daily_prediction_id(ticker, as_of_session)
     else:
         prediction_id = event_prediction_id(ticker, as_of_session, trigger_ids, digest=digest)
 
@@ -387,6 +399,11 @@ def discovery_prediction_id(ticker: str, as_of_session: date) -> str:
     return f"pred-{ticker.upper()}-discovery-{as_of_session.isoformat()}"
 
 
+def daily_prediction_id(ticker: str, as_of_session: date) -> str:
+    """Deterministic id for one ticker's ``series='daily_primary'`` call on a session."""
+    return f"pred-{ticker.upper()}-daily-{as_of_session.isoformat()}"
+
+
 def event_prediction_id(
     ticker: str, as_of_session: date, trigger_news_ids: Sequence[str], *, digest: str | None = None
 ) -> str:
@@ -401,7 +418,9 @@ __all__ = [
     "DEADBAND_VOL_MULTIPLIER",
     "DEFAULT_DEADBAND_FLOOR",
     "DISCOVERY_SERIES",
+    "DAILY_SERIES",
     "EVENT_SERIES",
+    "HORIZON_DAILY_DAYS",
     "HORIZON_PRIMARY_DAYS",
     "HORIZON_SECONDARY_DAYS",
     "MARKET_CLOSE_UTC",
@@ -413,6 +432,7 @@ __all__ = [
     "classify_return",
     "compute_deadband",
     "compute_deadbands",
+    "daily_prediction_id",
     "deadband_floor",
     "discovery_prediction_id",
     "event_entry_session",

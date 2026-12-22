@@ -799,7 +799,7 @@ def test_scorecard_partial_coverage_event_series_separation_and_empty_slices() -
     assert "No resolved outcomes" in format_scorecard(open_only)
     assert "not investment advice" in format_scorecard(open_only)
 
-    # The aggregate helper returns all five slices in a stable order.
+    # The aggregate helper returns all six slices in a stable order.
     cards = scorecards(preds, outcomes)
     assert [(c.series, c.horizon_days, c.n_resolved) for c in cards] == [
         (PRIMARY_SERIES, 5, 6),
@@ -807,6 +807,7 @@ def test_scorecard_partial_coverage_event_series_separation_and_empty_slices() -
         (EVENT_SERIES, 5, 2),
         (EVENT_SERIES, 1, 1),
         (DISCOVERY_SERIES, 5, 0),
+        ("daily_primary", 1, 0),
     ]
 
 
@@ -1089,7 +1090,7 @@ def test_resolve_pending_fills_outcomes_and_scorecards_use_fixture_prices(
     assert len(store.list_outcomes()) == 2 and store.get_outcome(pred.prediction_id, 5) == by_horizon[5]
 
     cards = scorecards_from_store(store, offline=True, settings=SETTINGS)
-    primary_5, primary_1, event_5, event_1, discovery_5 = cards
+    primary_5, primary_1, event_5, event_1, discovery_5, daily_1 = cards
     for card in (primary_5, primary_1):
         assert card.series == PRIMARY_SERIES and card.n_predictions == 1 and card.n_resolved == 1
         assert card.coverage == 1.0 and card.accuracy in (0.0, 1.0)
@@ -1100,6 +1101,8 @@ def test_resolve_pending_fills_outcomes_and_scorecards_use_fixture_prices(
     assert event_1.n_predictions == 0 and event_1.n_resolved == 0
     assert discovery_5.series == DISCOVERY_SERIES and discovery_5.horizon_days == 5
     assert discovery_5.n_predictions == 0 and discovery_5.n_resolved == 0
+    assert daily_1.series == "daily_primary" and daily_1.horizon_days == 1
+    assert daily_1.n_predictions == 0 and daily_1.n_resolved == 0
 
 
 def test_resolve_pending_skips_predictions_without_matching_price_session(

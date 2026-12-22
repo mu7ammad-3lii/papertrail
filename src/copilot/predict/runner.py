@@ -51,6 +51,8 @@ from copilot.predict.attribution import review_pending_outcomes
 from copilot.predict.calibration import calibrated_confidence_for
 from copilot.predict.contract import (
     EVENT_SERIES,
+    HORIZON_PRIMARY_DAYS,
+    HORIZON_SECONDARY_DAYS,
     PRIMARY_SERIES,
     WEEKLY_CADENCE_WEEKDAY,
     PredictionContractError,
@@ -174,6 +176,8 @@ def _audit_gate_and_save(
     now: datetime,
     providers: Providers,
     trigger_news_ids: Sequence[str] = (),
+    horizon_primary_days: int = HORIZON_PRIMARY_DAYS,
+    horizon_secondary_days: int | None = HORIZON_SECONDARY_DAYS,
 ) -> tuple[str, Prediction | None, str | None]:
     """Enforce the deterministic-audit gate, freeze the prediction, snapshot the run.
 
@@ -196,6 +200,7 @@ def _audit_gate_and_save(
                     series=series,
                     raw_confidence=float(raw_confidence),
                     as_of_session=session,
+                    horizon_days=horizon_primary_days,
                 )
                 if raw_confidence is not None
                 else None
@@ -209,6 +214,8 @@ def _audit_gate_and_save(
                 prices=prices,
                 series=series,  # type: ignore[arg-type]
                 trigger_news_ids=list(trigger_news_ids),
+                horizon_primary_days=horizon_primary_days,
+                horizon_secondary_days=horizon_secondary_days,
                 calibrated_confidence=calibrated,
             )
         except (PredictionContractError, MarketDataError) as exc:
@@ -464,8 +471,13 @@ def resolve_pending(
     market_provider: Any | None = None,
     now_utc: datetime | None = None,
     settings: Settings | None = None,
+    as_of_session: date | None = None,
 ) -> list[Outcome]:
-    """Resolve all closed horizons that do not yet have an outcome row. Idempotent."""
+    """Resolve all closed horizons that do not yet have an outcome row. Idempotent.
+
+    With ``as_of_session`` set, only predictions and prices dated on/before that session
+    are used, so historical replays cannot resolve future outcomes.
+    """
     settings = settings or get_settings()
     now = now_utc or datetime.now(UTC)
     market_provider = market_provider or YFinanceProvider(settings=settings)
@@ -477,6 +489,8 @@ def resolve_pending(
     for prediction in store.list_predictions():
         if allowed is not None and prediction.ticker not in allowed:
             continue
+        if as_of_session is not None and prediction.as_of_session > as_of_session:
+            continue
         pending = [
             (h, _db)
             for h, _db in prediction_horizons(prediction)
@@ -486,7 +500,9 @@ def resolve_pending(
             continue
         if prediction.ticker not in price_cache:
             try:
-                price_cache[prediction.ticker] = market_provider.get_prices(prediction.ticker)
+                price_cache[prediction.ticker] = market_provider.get_prices(
+                    prediction.ticker, as_of=as_of_session
+                )
             except Exception:  # noqa: BLE001 — leave unresolved, retry on the next run
                 price_cache[prediction.ticker] = None
         prices = price_cache[prediction.ticker]
@@ -497,6 +513,8 @@ def resolve_pending(
         except ResolutionError:
             continue
         for outcome in outcomes:
+            if as_of_session is not None and outcome.exit_session > as_of_session:
+                continue
             key = (outcome.prediction_id, outcome.horizon_days)
             if key in existing:
                 continue
@@ -509,10 +527,15 @@ def resolve_pending(
 
     # Deterministic post-mortems for every resolved outcome (idempotent; benchmarks optional).
     try:
-        benchmark_prices = market_provider.get_prices(BENCHMARK_TICKER)
+        benchmark_prices = market_provider.get_prices(BENCHMARK_TICKER, as_of=as_of_session)
     except Exception:  # noqa: BLE001 — benchmark is optional context for post-mortems
         benchmark_prices = None
-    review_pending_outcomes(store, benchmark_prices=benchmark_prices, reviewed_at=now)
+    review_pending_outcomes(
+        store,
+        benchmark_prices=benchmark_prices,
+        reviewed_at=now,
+        as_of_session=as_of_session,
+    )
     return newly
 
 
@@ -523,7 +546,7 @@ def scorecards_from_store(
     settings: Settings | None = None,
     offline: bool = False,
 ) -> list[Scorecard]:
-    """Load the log and build all five scorecard slices (momentum baseline when prices load)."""
+    """Load the log and build all six scorecard slices (momentum baseline when prices load)."""
     settings = settings or get_settings()
     predictions = store.list_predictions()
     outcomes = store.list_outcomes()

@@ -564,6 +564,7 @@
     <button class="tab-btn" data-tab="pq">PREDICTIONS &amp; QUALITY</button>
     <button class="tab-btn" data-tab="discovery">DISCOVERY</button>
     <button class="tab-btn" data-tab="track">TRACK RECORD</button>
+    <button class="tab-btn" data-tab="paper">PAPER LOOP</button>
     <button class="tab-btn" data-tab="details">DECISION DETAILS</button>
     <button class="tab-btn" data-tab="dcf">SCENARIOS &amp; DCF</button>
     <button class="tab-btn" data-tab="history">RUN HISTORY</button>
@@ -608,6 +609,7 @@ const state = {
   aiOnly: null,
   data: null,
   discovery: null,
+  paper: null,
   discHistory: [],
   discConfig: { universe: "extended", custom: "UBER, ADBE, CVX, BAC", offline: true },
   discSaved: false,
@@ -1327,6 +1329,83 @@ function renderHistory() {
   `;
 }
 
+function renderPaper() {
+  const p = state.paper;
+  if (!p || !p.exists) {
+    return `<div class="hud-card subcard">
+      <div class="subcard-head">Virtual Paper-Trading Loop <span class="accent">//</span> NO LEDGER YET</div>
+      <div class="hc-sub">No paper ledger exists in this database yet. The post-close loop writes a deterministic
+      pool scan, 25 audited 1-day <code>daily_primary</code> calls, virtual orders/fills/closes and Markdown/JSON/PDF
+      reports. Run <code>scripts/daily_loop.sh</code>. Paper only: no broker, no real orders, not investment advice.</div>
+    </div>`;
+  }
+  const s = p.summary || {};
+  const cohorts = s.cohorts || {};
+  const cohortCard = (label, key) => {
+    const c = cohorts[key] || {};
+    const snaps = (c.snapshots || []).slice(-10).reverse();
+    const last = c.latest;
+    const bmk = c.benchmark_return;
+    return `<div class="subcard" style="margin-top:12px;">
+      <div class="subcard-head">${esc(label)} Cohort <span class="accent">//</span> ${last ? esc(last.session) : "NO SNAPSHOTS"}</div>
+      <div class="kpi-grid-3">
+        <div class="kpi-box"><div class="k-label">NAV</div><div class="k-val">${fmtMoney(c.nav)}</div></div>
+        <div class="kpi-box"><div class="k-label">Total Return</div><div class="k-val">${fmtPct(c.total_return, 2)}</div></div>
+        <div class="kpi-box"><div class="k-label">SPY Benchmark</div><div class="k-val">${bmk === null || bmk === undefined ? "n/a" : fmtPct(bmk, 2)}</div></div>
+        <div class="kpi-box"><div class="k-label">Max Drawdown</div><div class="k-val">${fmtPct(c.drawdown, 2)}</div></div>
+        <div class="kpi-box"><div class="k-label">Realized P&amp;L</div><div class="k-val">${fmtMoney(c.realized_pnl)}</div></div>
+        <div class="kpi-box"><div class="k-label">Costs / Turnover</div><div class="k-val">${fmtMoney(c.costs_cum)} · ${fmtMoney(c.turnover_cum)}</div></div>
+        <div class="kpi-box"><div class="k-label">Open / Pending</div><div class="k-val">${c.open_positions ?? 0} / ${c.pending_orders ?? 0}</div></div>
+        <div class="kpi-box"><div class="k-label">Orders / Fills</div><div class="k-val">${c.orders ?? 0} / ${(p.fills || []).filter((f) => f.cohort === key).length}</div></div>
+        <div class="kpi-box"><div class="k-label">Closed / Skips</div><div class="k-val">${c.closes ?? 0} / ${c.skips ?? 0}</div></div>
+      </div>
+      ${snaps.length ? `<div class="tbl-wrap"><table><thead><tr><th>SESSION</th><th>NAV</th><th>EXPOSURE</th><th>REALIZED</th><th>UNREALIZED</th><th>DRAWDOWN</th><th>COSTS</th><th>OPEN</th></tr></thead><tbody>
+      ${snaps.map((x) => `<tr><td>${esc(x.session)}</td><td>${fmtMoney(x.nav)}</td><td>${fmtMoney(x.exposure)}</td><td>${fmtMoney(x.realized_pnl_cum)}</td><td>${fmtMoney(x.unrealized_pnl)}</td><td>${fmtPct(x.drawdown, 2)}</td><td>${fmtMoney(x.costs_cum)}</td><td>${x.open_positions}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="hc-sub">No session snapshots yet — orders will be settled at the next open/close.</div>`}
+    </div>`;
+  };
+  const scans = (p.scans || []).slice(0, 5).map((sc) => `<tr>
+    <td>${esc(sc.as_of_session)}</td><td>${esc(sc.pool_name)} (${sc.pool_size})</td><td>${sc.screened}</td>
+    <td>${(sc.selected || []).length}/${sc.call_slots}</td><td>${esc((sc.selected || []).join(", "))}</td>
+    <td>${esc((sc.warnings || []).join(" · ")) || "—"}</td></tr>`).join("");
+  const attempts = (p.call_attempts || []).slice(-30).reverse().map((a) => `<tr>
+    <td>${esc(a.as_of_session)}</td><td>${esc(a.ticker)}</td><td>${esc(a.series)}</td>
+    <td><span class="pill ${a.status === "recorded" ? "pass" : (a.status === "duplicate" ? "flat" : "fail")}">${esc(a.status)}</span></td>
+    <td>${esc(a.audit_passed === null || a.audit_passed === undefined ? "—" : (a.audit_passed ? "passed" : "flagged"))}</td><td>${esc(a.error || "")}</td></tr>`).join("");
+  const closes = (p.closes || []).slice(-30).reverse().map((c) => `<tr>
+    <td>${esc(c.exit_session)}</td><td>${esc(c.cohort)}</td><td>${esc(c.ticker)}</td>
+    <td><span class="pill ${c.side === "long" ? "up" : "down"}">${esc(c.side)}</span></td>
+    <td>${c.quantity}</td><td>$${Number(c.exit_price).toFixed(2)}</td>
+    <td>${fmtMoney(c.net_pnl)}</td><td>${fmtPct(c.return_pct, 2)}</td></tr>`).join("");
+  const reports = (p.reports || []).map((r) => {
+    const links = Object.entries(r.files || {}).map(([ext, name]) =>
+      `<a class="mono" style="color:var(--accent);margin-right:8px;" href="/api/report?name=${encodeURIComponent(name)}" target="_blank" rel="noopener">${esc(ext.toUpperCase())}</a>`).join("");
+    return `<tr><td>${esc(r.kind.toUpperCase())}</td><td>${esc(r.name)}</td><td>${links || "—"}</td></tr>`;
+  }).join("");
+  return `<div class="hud-card subcard">
+    <div class="subcard-head">Virtual Paper-Trading Loop <span class="accent">//</span> PAPER ONLY · NO BROKER · NO REAL ORDERS</div>
+    <div class="hc-sub">Fixed pre-registered pool · top 25 deterministic screener picks audited as 1-day
+    <code>daily_primary</code> calls · up to 10 passing non-flat calls become virtual trades at next open
+    (${(s.position_pct * 100).toFixed(1)}% notional, ${s.slippage_bps} bps slippage + ${fmtMoney(s.commission_per_share)}/share, min ${fmtMoney(s.min_commission)}).
+    Weekly cohort is separate (Friday signal, Monday open, Friday close). Missing/rejected calls are logged coverage misses and never backfilled.</div>
+    ${cohortCard("Daily", "daily")}
+    ${cohortCard("Weekly", "weekly")}
+    <div class="subcard-head" style="margin-top:14px;">Recent Pool Scans</div>
+    <div class="tbl-wrap"><table><thead><tr><th>SESSION</th><th>POOL</th><th>SCREENED</th><th>SELECTED</th><th>SELECTED TICKERS</th><th>WARNINGS</th></tr></thead><tbody>
+    ${scans || `<tr><td colspan="6" style="text-align:center;color:var(--muted);">No pool scans recorded.</td></tr>`}</tbody></table></div>
+    <div class="subcard-head" style="margin-top:14px;">Recent Audited Call Attempts (latest 30)</div>
+    <div class="tbl-wrap"><table><thead><tr><th>SESSION</th><th>TICKER</th><th>SERIES</th><th>STATUS</th><th>AUDIT</th><th>ERROR</th></tr></thead><tbody>
+    ${attempts || `<tr><td colspan="6" style="text-align:center;color:var(--muted);">No call attempts recorded.</td></tr>`}</tbody></table></div>
+    <div class="subcard-head" style="margin-top:14px;">Recent Virtual Closes (latest 30)</div>
+    <div class="tbl-wrap"><table><thead><tr><th>EXIT</th><th>COHORT</th><th>TICKER</th><th>SIDE</th><th>QTY</th><th>EXIT</th><th>NET P&amp;L</th><th>RETURN</th></tr></thead><tbody>
+    ${closes || `<tr><td colspan="8" style="text-align:center;color:var(--muted);">No virtual positions closed yet.</td></tr>`}</tbody></table></div>
+    <div class="subcard-head" style="margin-top:14px;">Deterministic Reports</div>
+    <div class="tbl-wrap"><table><thead><tr><th>KIND</th><th>REPORT</th><th>FILES</th></tr></thead><tbody>
+    ${reports || `<tr><td colspan="3" style="text-align:center;color:var(--muted);">No reports written yet.</td></tr>`}</tbody></table></div>
+    <div class="hc-sub" style="margin-top:8px;">Simulation only — not investment advice, not a recommendation, and not evidence of alpha.</div>
+  </div>`;
+}
+
 function renderMain() {
   const d = state.data;
   if (!d) return;
@@ -1339,7 +1418,7 @@ function renderMain() {
 
   renderWatchlist();
   const panel = document.getElementById("mainPanel");
-  const views = { today: renderToday, pq: renderPQ, discovery: renderDiscovery, track: renderTrack, details: renderDetails, dcf: renderDCF, history: renderHistory };
+  const views = { today: renderToday, pq: renderPQ, discovery: renderDiscovery, track: renderTrack, paper: renderPaper, details: renderDetails, dcf: renderDCF, history: renderHistory };
   panel.innerHTML = (views[state.tab] || renderToday)();
 
   if (state.tab === "pq") {
@@ -1392,6 +1471,10 @@ async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly) {
     const hData = await hResp.json();
     state.discHistory = hData.ideas || [];
   } catch { state.discHistory = []; }
+  try {
+    const pResp = await fetch("/api/paper", { cache: "no-store" });
+    state.paper = await pResp.json();
+  } catch { state.paper = null; }
   renderMain();
 }
 

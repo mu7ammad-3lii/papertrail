@@ -535,14 +535,16 @@ def test_offline_demo_populates_store_scorecards_dashboard_and_tables(tmp_path: 
     assert result2["n_predictions"] == calls_db == store.count_predictions()
     assert result2["n_resolved"] == 0 and len(store.list_research_runs()) == 9
 
-    # Dashboard snapshot: all five scorecard slices, CIs over 4 weekly date clusters, baselines present.
+    # Dashboard snapshot: all six scorecard slices, CIs over 4 weekly date clusters, baselines present.
     data = ui_data.load_dashboard(db, settings=SETTINGS)
     assert data.exists and data.db_path == db
     assert data.tickers == ["MSFT", "NVDA"]
     assert len(data.predictions) == 9 and len(data.outcomes) == 18 and len(data.runs) == 9
-    primary_5, primary_1, event_5, event_1, discovery_5 = data.scorecards
+    primary_5, primary_1, event_5, event_1, discovery_5, daily_1 = data.scorecards
     assert discovery_5.series == "discovery" and discovery_5.horizon_days == 5
     assert discovery_5.n_predictions == 0 and discovery_5.n_resolved == 0
+    assert daily_1.series == "daily_primary" and daily_1.horizon_days == 1
+    assert daily_1.n_predictions == 0 and daily_1.n_resolved == 0
     for card, series, horizon, n in (
         (primary_5, "weekly_primary", 5, 8),
         (primary_1, "weekly_primary", 1, 8),
@@ -592,7 +594,7 @@ def test_offline_demo_populates_store_scorecards_dashboard_and_tables(tmp_path: 
     assert only_msft.tickers == ["MSFT", "NVDA"]
     assert len(only_msft.runs) == 4 and all(r.ticker == "MSFT" for r in only_msft.runs)
     assert len(only_msft.predictions) == len(data.predictions)
-    assert [c.n_resolved for c in only_msft.scorecards] == [8, 8, 1, 1, 0]
+    assert [c.n_resolved for c in only_msft.scorecards] == [8, 8, 1, 1, 0, 0]
     assert ui_data.latest_run(only_msft, "MSFT") is not None
 
     # Prediction table joins predictions with resolved horizon outcomes.
@@ -670,13 +672,15 @@ def test_streamlit_app_renders_demo_dashboard_without_exceptions(tmp_path: Path,
         "Predictions & quality",
         "Discovery",
         "Track record",
+        "Paper loop",
         "Decision details",
         "DCF & scenarios",
         "Run history",
     ]
     assert at.tabs[1].subheader[0].value == "All predictions & engine quality"
     assert at.tabs[2].subheader[0].value == "Exploratory stock & trade discovery"
-    assert at.tabs[6].subheader[0].value == "Research-run history"
+    assert at.tabs[4].subheader[0].value == "Virtual paper-trading research loop"
+    assert at.tabs[7].subheader[0].value == "Research-run history"
 
     # Engine quality summary covers all runs and predictions without crashing.
     dash = ui_data.load_dashboard(db, ticker="NVDA", settings=SETTINGS)

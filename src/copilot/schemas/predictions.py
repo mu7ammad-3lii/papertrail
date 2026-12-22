@@ -35,7 +35,7 @@ class FailureMode(StrEnum):
     EVENT_SHOCK = "event_shock"  # wrong direction on an event-triggered call
 
 
-PredictionSeries = Literal["weekly_primary", "event", "discovery"]
+PredictionSeries = Literal["weekly_primary", "event", "discovery", "daily_primary"]
 
 
 class Prediction(BaseModel):

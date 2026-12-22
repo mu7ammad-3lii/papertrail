@@ -69,6 +69,11 @@ python scripts/split_demo_data.py --apply
 # Daily outcome resolver + post-mortems + scorecards on the live DB (scheduled Mon-Fri 23:45)
 bash scripts/daily_resolve.sh
 
+# Autonomous post-close paper-trading research loop (virtual only; fixed 161-name pool)
+# Live: bash scripts/daily_loop.sh   (requires market data after the US close)
+# Scratch smoke test with fixtures + stub LLM (never against the live DB):
+bash scripts/daily_loop.sh --offline --db data/scratch_loop.sqlite --as-of 2026-12-18 --report-dir data/scratch_reports
+
 # Streamlit dashboard (sidebar has a one-click "Run offline demo (stub LLM)" button)
 streamlit run src/copilot/ui/app.py
 
@@ -202,6 +207,18 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   lands (e.g. 8-K Item 2.02 results), tagged with its trigger news IDs and
   scored at 1 and 5 days. Entry is the first session after publication, or the
   same session if published before the 20:00 UTC close.
+- **Daily series `daily_primary`** — the autonomous paper-trading loop's 1-day call
+  series. Each session it ranks the fixed pre-registered 161-name pool
+  (`DAILY_TRADING_POOL` = 10 watchlist + 151 large caps, version `us-large-cap-161-v1`)
+  with the frozen deterministic screener rule `(-abs(score), -score, ticker)`, takes
+  the top 25 as the audited call slate (`series="daily_primary"`,
+  `horizon_primary_days=1`, no secondary horizon, frozen 1-day deadband) and appends a
+  `pool_scans` snapshot with the full ranking/selection/exclusion reasons. Every
+  selected slot gets one `call_attempts` row (`recorded`, `duplicate`,
+  `rejected_audit`, `rejected_contract`, `missing_price`, `error`); missing or
+  rejected calls are logged coverage misses and never backfilled. Re-running a
+  session is idempotent (existing scan + attempts are returned, no duplicate LLM
+  calls). Existing `weekly_primary` history is untouched.
 - **Discovery series `discovery`** — one call per audited exploratory trade idea
   from a Discovery scan. Discovery scans only **untracked** names: the fixed
   watchlist and any ticker that already has a `weekly_primary` call are excluded
@@ -246,8 +263,8 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   HUD (and Streamlit) count/show those accepted predictions after filters;
   rejected or duplicate attempts stay visible under **Run History**. Both UIs
   read the same SQLite file when pointed at the same `DB_PATH`.
-- **Scoring** — five reportable slices in a stable order: `weekly_primary` at
-  5d and 1d, `event` at 5d and 1d, and `discovery` at 5d. Each slice reports
+- **Scoring** — six reportable slices in a stable order: `weekly_primary` at
+  5d and 1d, `event` at 5d and 1d, `discovery` at 5d, and `daily_primary` at 1d. Each slice reports
   accuracy (3-class), signed accuracy, Brier and log loss using the implied
   3-class distribution, 5-bin calibration, per-ticker accuracy, coverage,
   date-clustered bootstrap 95% CI (2000 resamples, seed 20260101; `<2` dates →
@@ -255,8 +272,9 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   `always_down`, `always_flat`, `class_prior_random` and `momentum_20d`.
 - **Runner CLI** — `--mode weekly|event|resolve`, `--as-of`, `--tickers`,
   `--db`, `--offline`, `--stub-llm`, `--debate`, `--event-lookback-days`,
-  `--max-audit-attempts`. Weekly/event calls stay manual (they spend LLM
-  budget); `--mode resolve` is automated (next bullet).
+  `--max-audit-attempts`. Weekly/event calls stay manual in the runner CLI
+  (they spend LLM budget); the paper loop below runs the weekly watchlist batch
+  automatically on the last session of each week.
 - **Daily resolver** — `scripts/daily_resolve.sh` runs
   `--mode resolve` on the live DB after the US close: it resolves every closed
   horizon, writes the deterministic post-mortems (`outcome_reviews`), and
@@ -272,10 +290,59 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   timestamped backup in `data/backups/` first). Stub rows are also excluded
   from memory retrieval and calibration in code.
 
-**Harness validation, not alpha.** About 43 primary calls per month means months
-of data are needed before any accuracy claim is statistically meaningful. The
-scorecard validates the pipeline; it is not evidence of predictive edge and not
-investment advice.
+### Virtual paper-trading research loop (daily + weekly, no real orders)
+
+`python -m copilot.predict.loop --mode run` (wrapped by `scripts/daily_loop.sh`) is one
+idempotent post-close invocation for a trading session, holiday-aware via the NYSE
+calendar:
+
+1. **Data readiness** — resolve the latest NYSE session for `--as-of`, prefetch the
+   pool + benchmark (forcing a refresh), and abort loudly if the SPY bar for that
+   session is missing instead of recording a slate of stale calls.
+2. **Settle the virtual ledger** — fill queued orders at today's open with explicit
+   slippage (5 bps) and commission ($0.005/share, $1 minimum), close positions due
+   today at today's close, mark remaining positions to market, and append a
+   `paper_snapshots` row with NAV, exposure, realized/unrealized P&L, drawdown,
+   costs, turnover and benchmark close. Re-running is idempotent; a missed entry
+   session becomes a skip and is never filled late.
+3. **Scour the fixed pool** — deterministic ranking + top-25 audited 1-day calls,
+   logged in `pool_scans` and `call_attempts`; up to 10 highest-confidence non-flat
+   passing calls become virtual `daily` orders for the next open and same-day close.
+   Flat calls (`up` → buy, `down` → short, `flat` → no position) never trade.
+   Sizing is 4.5% of current NAV per position, integer shares, max 10 positions.
+4. **Weekly cohort** — only on the last session of a week: run the watchlist
+   `weekly_primary` calls and queue up to 10 passing non-flat calls as a separate
+   `weekly` cohort (signal Friday close → Monday open → planned exit the 5th session
+   close, holiday-aware). Mid-week weekly signals never enter the weekly ledger, and
+   daily calls never leak into it.
+5. **Resolve and report** — resolve due horizons/post-mortems as of the session and
+   write deterministic reports to `data/reports/` (override with `--report-dir`):
+   `daily_<session>.{md,json,pdf}` every run and `weekly_<friday>.{md,json,pdf}` at
+   week end. Reports cover pool scan/selection/exclusions, audited calls and attempt
+   coverage, orders/fills/closes, resolved outcomes and what worked/didn't, memory
+   gates/progress, calibration curve/bins, Brier/log loss/ECE/CI/baselines, net P&L
+   vs SPY, drawdown, turnover, cost drag, audit stats, failure modes, incidents,
+   versioned lessons and honest claims. No LLM narrative is generated: every number
+   comes from SQLite and the deterministic engines. PDFs use a dependency-free
+   pure-Python writer.
+
+Safety and cadence: the ledger is virtual-only (no broker, no order execution code
+anywhere), `--offline`/`--stub-llm` is refused against the live DB (`LoopSafetyError`,
+exit code 2), and the stub/offline smoke path must use a scratch `--db`. Reports can
+be regenerated without recording calls via `--mode daily-report` / `--mode
+weekly-report` (with `--db`, `--as-of`, `--offline`, `--report-dir`). Output appends
+to `data/logs/paper_loop.log`. Schedule it after the daily resolver, e.g. crontab
+`50 23 * * 1-5 /home/muhammad/trading/scripts/daily_loop.sh` (or a Windows Task
+Scheduler task running `wsl.exe -d Ubuntu -- bash
+/home/muhammad/trading/scripts/daily_loop.sh`). `--no-weekly` skips weekly calls and
+the weekly cohort; `--no-reports` skips file writes.
+
+**Honest sample targets** — 2 weeks ≈ 200–225 resolved calls (provisional
+calibration context), 3 weeks ≈ 250–300, and the 500-call validated skill gate ≈
+4–5 weeks at 25 calls/session. Forcing 500 resolved calls inside 3 weeks would
+require ~40 names/day and only ~13 date clusters, which is not recommended. The
+loop is a research harness: at 2–3 weeks it is not proven alpha and not investment
+advice.
 
 ### Evaluation (`eval/golden_runner.py`)
 
@@ -310,19 +377,27 @@ codes: `0` all targets met, `1` a target was missed, `2` bad input.
 ### Dashboard (`ui/`)
 
 `streamlit run src/copilot/ui/app.py` opens a dashboard over
-`data/copilot.sqlite` with four tabs:
+`data/copilot.sqlite` with these tabs:
 
 1. **Today** — a plain language prompt to analyze the selected stock, followed
    by the latest accepted forecast and a comparison with Yahoo Finance's latest
    adjusted daily close. Rejected newer runs appear separately.
-2. **Track record** — prior prediction scorecards and golden replay checks.
-   Human memo-quality reviews are summarized separately from forecast outcomes.
-3. **Decision details** — CIO thesis, bull/bear case, conflicts, risk limits,
+2. **Predictions & quality** — all recorded predictions with filters and engine
+   audit quality summaries.
+3. **Discovery** — exploratory scans over the pre-registered untracked universe.
+4. **Track record** — prior prediction scorecards (six slices, including the
+   1-day `daily_primary` series) and golden replay checks. Human memo-quality
+   reviews are summarized separately from forecast outcomes.
+5. **Paper loop** — read-only view of the virtual daily/weekly paper-trading
+   ledger, recent pool scans, audited call attempts, virtual closes and
+   deterministic report bundles (paper only; no broker).
+6. **Decision details** — CIO thesis, bull/bear case, conflicts, risk limits,
    directional view/confidence, auditor status and flags (ungrounded numbers,
    unsupported claims, invalid/missing/uncited citations, metadata mismatches),
    supporting evidence, prior-year operating changes, on-demand SEC peer
    comparisons, risk figures, and DCF/ROIC/WACC assumptions.
-4. **Run history** — every research run snapshot, including rejected drafts.
+7. **DCF & scenarios** — saved valuation scenarios.
+8. **Run history** — every research run snapshot, including rejected drafts.
 
 The default model is Google AI Studio `gemini-3.5-flash-lite`; a configured
 `GEMINI_API_KEY` is required, otherwise the app uses the deterministic stub and
@@ -341,8 +416,11 @@ The HUD web app (`python -m copilot.ui.web --port 8502`) adds a Discovery tab
 (offline stub over 12 fixture-backed names, or live LLM scan over the
 151-name pre-registered US large-cap universe / custom tickers; watchlist and
 weekly-tracked names are excluded automatically; deterministic
-screener shortlist → grounded trade ideas) and a
-Track Record tab showing all five scorecards. Scanning persists ideas to
+screener shortlist → grounded trade ideas), a
+Track Record tab showing all six scorecards, and a **Paper Loop** tab showing
+virtual ledger NAV/exposure/P&L/drawdown/costs, daily and weekly cohort
+snapshots, recent pool scans, call attempts, virtual closes, and downloadable
+Markdown/JSON/PDF report links (`/api/paper`, `/api/report`). Scanning persists ideas to
 `discovery_ideas` and queues audited ideas as `series="discovery"` predictions;
 the next `--mode resolve` run fills their 5-day outcomes automatically. Clicking
 an idea card, a candidate row or a saved-log row starts a deep analysis in place
@@ -372,7 +450,7 @@ src/copilot/
   predict/           prediction contract, runner, scoring, discovery persistence
   eval/              golden point-in-time replay scorecard
   ui/                Streamlit app + pure testable data helpers
-scripts/             fixture builders + maintenance (split_demo_data, daily_resolve)
+scripts/             fixture builders + maintenance (split_demo_data, daily_resolve, daily_loop)
 data/fixtures/       cached EDGAR + price fixtures for offline replay (watchlist + untracked discovery leaders)
 data/golden_cases.json   pinned golden cases
 tests/               pytest suite (offline, no API keys)

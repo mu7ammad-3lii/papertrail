@@ -27,6 +27,16 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from copilot.schemas.agents import AgentMemo, AuditResult, EvidencePacket
+from copilot.schemas.paper import (
+    CallAttemptRecord,
+    PaperClose,
+    PaperFill,
+    PaperOrder,
+    PaperOrderSkip,
+    PaperPosition,
+    PaperSnapshot,
+    PoolScanRecord,
+)
 from copilot.schemas.predictions import Outcome, OutcomeReview, Prediction
 
 SCHEMA_VERSION = 1
@@ -283,6 +293,130 @@ CREATE TABLE IF NOT EXISTS discovery_ideas (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_discovery_ideas_date ON discovery_ideas(as_of_date, ticker);
+
+CREATE TABLE IF NOT EXISTS pool_scans (
+    scan_id TEXT PRIMARY KEY,
+    as_of_session TEXT NOT NULL,
+    pool_name TEXT NOT NULL,
+    pool_size INTEGER NOT NULL,
+    call_slots INTEGER NOT NULL,
+    screened INTEGER NOT NULL,
+    selected_json TEXT NOT NULL,
+    ranking_json TEXT NOT NULL,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pool_scans_session ON pool_scans(as_of_session, pool_name);
+
+CREATE TABLE IF NOT EXISTS call_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    as_of_session TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    series TEXT NOT NULL,
+    status TEXT NOT NULL,
+    prediction_id TEXT,
+    audit_passed INTEGER,
+    error TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_call_attempts_session ON call_attempts(as_of_session, series);
+
+CREATE TABLE IF NOT EXISTS paper_orders (
+    order_id TEXT PRIMARY KEY,
+    cohort TEXT NOT NULL,
+    prediction_id TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    side TEXT NOT NULL,
+    signal_session TEXT NOT NULL,
+    planned_entry_session TEXT NOT NULL,
+    planned_exit_session TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    ref_price REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_orders_cohort ON paper_orders(cohort, planned_entry_session);
+
+CREATE TABLE IF NOT EXISTS paper_order_skips (
+    order_id TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_fills (
+    fill_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    cohort TEXT NOT NULL,
+    prediction_id TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    side TEXT NOT NULL,
+    session TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    price REAL NOT NULL,
+    commission REAL NOT NULL,
+    slippage_cost REAL NOT NULL,
+    notional REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_fills_order ON paper_fills(order_id);
+
+CREATE TABLE IF NOT EXISTS paper_positions (
+    position_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    fill_id TEXT NOT NULL,
+    cohort TEXT NOT NULL,
+    prediction_id TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    entry_session TEXT NOT NULL,
+    entry_price REAL NOT NULL,
+    entry_commission REAL NOT NULL,
+    planned_exit_session TEXT NOT NULL,
+    opened_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_positions_order ON paper_positions(order_id);
+
+CREATE TABLE IF NOT EXISTS paper_closes (
+    close_id TEXT PRIMARY KEY,
+    position_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    prediction_id TEXT NOT NULL,
+    cohort TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    exit_session TEXT NOT NULL,
+    exit_price REAL NOT NULL,
+    exit_commission REAL NOT NULL,
+    exit_slippage_cost REAL NOT NULL,
+    gross_pnl REAL NOT NULL,
+    net_pnl REAL NOT NULL,
+    return_pct REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_closes_position ON paper_closes(position_id);
+
+CREATE TABLE IF NOT EXISTS paper_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    cohort TEXT NOT NULL,
+    session TEXT NOT NULL,
+    cash REAL NOT NULL,
+    positions_value REAL NOT NULL,
+    nav REAL NOT NULL,
+    gross_exposure REAL NOT NULL,
+    net_exposure REAL NOT NULL,
+    realized_pnl_cum REAL NOT NULL,
+    unrealized_pnl REAL NOT NULL,
+    drawdown REAL NOT NULL,
+    costs_cum REAL NOT NULL,
+    turnover_cum REAL NOT NULL,
+    benchmark_close REAL,
+    open_positions INTEGER NOT NULL DEFAULT 0,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_snapshots_session ON paper_snapshots(cohort, session);
 """
 
 
@@ -797,6 +931,529 @@ class CopilotStore:
             )
             for row in rows
         ]
+
+
+    # ------------------------------------------------------------------ #
+    # Trading-loop scans & call attempts (append-only)
+    # ------------------------------------------------------------------ #
+    def save_pool_scan(self, scan: PoolScanRecord) -> None:
+        """Append one deterministic pool-scan snapshot; duplicate scan ids raise."""
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO pool_scans (
+                        scan_id, as_of_session, pool_name, pool_size, call_slots, screened,
+                        selected_json, ranking_json, warnings_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        scan.scan_id,
+                        scan.as_of_session.isoformat(),
+                        scan.pool_name,
+                        scan.pool_size,
+                        scan.call_slots,
+                        scan.screened,
+                        json.dumps(scan.selected),
+                        json.dumps(scan.ranking),
+                        json.dumps(scan.warnings),
+                        _dt(scan.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"pool scan {scan.scan_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_pool_scan(row: sqlite3.Row) -> PoolScanRecord:
+        return PoolScanRecord(
+            scan_id=row["scan_id"],
+            as_of_session=date.fromisoformat(row["as_of_session"]),
+            pool_name=row["pool_name"],
+            pool_size=row["pool_size"],
+            call_slots=row["call_slots"],
+            screened=row["screened"],
+            selected=json.loads(row["selected_json"] or "[]"),
+            ranking=json.loads(row["ranking_json"] or "[]"),
+            warnings=json.loads(row["warnings_json"] or "[]"),
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def get_pool_scan(self, as_of_session: date) -> PoolScanRecord | None:
+        """Latest pool scan for one session (if a scan completed)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pool_scans WHERE as_of_session = ? ORDER BY created_at DESC, scan_id DESC LIMIT 1",
+                (as_of_session.isoformat(),),
+            ).fetchone()
+        return self._row_to_pool_scan(row) if row is not None else None
+
+    def list_pool_scans(self, *, limit: int = 100) -> list[PoolScanRecord]:
+        """Most recent pool scans first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM pool_scans ORDER BY as_of_session DESC, created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._row_to_pool_scan(row) for row in rows]
+
+    def save_call_attempt(self, attempt: CallAttemptRecord) -> None:
+        """Append one call-attempt outcome; duplicate attempt ids raise."""
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO call_attempts (
+                        attempt_id, as_of_session, ticker, series, status, prediction_id,
+                        audit_passed, error, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        attempt.attempt_id,
+                        attempt.as_of_session.isoformat(),
+                        attempt.ticker.upper(),
+                        attempt.series,
+                        attempt.status,
+                        attempt.prediction_id,
+                        None if attempt.audit_passed is None else int(attempt.audit_passed),
+                        attempt.error,
+                        _dt(attempt.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"call attempt {attempt.attempt_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_call_attempt(row: sqlite3.Row) -> CallAttemptRecord:
+        return CallAttemptRecord(
+            attempt_id=row["attempt_id"],
+            as_of_session=date.fromisoformat(row["as_of_session"]),
+            ticker=row["ticker"],
+            series=row["series"],
+            status=row["status"],
+            prediction_id=row["prediction_id"],
+            audit_passed=None if row["audit_passed"] is None else bool(row["audit_passed"]),
+            error=row["error"],
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def get_call_attempt(self, attempt_id: str) -> CallAttemptRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM call_attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
+        return self._row_to_call_attempt(row) if row is not None else None
+
+    def list_call_attempts(
+        self, *, as_of_session: date | None = None, series: str | None = None, limit: int = 500
+    ) -> list[CallAttemptRecord]:
+        """Call attempts (oldest first), optionally filtered by session/series."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if as_of_session is not None:
+            clauses.append("as_of_session = ?")
+            params.append(as_of_session.isoformat())
+        if series is not None:
+            clauses.append("series = ?")
+            params.append(series)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM call_attempts {where} ORDER BY as_of_session ASC, ticker ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_call_attempt(row) for row in rows]
+
+    # ------------------------------------------------------------------ #
+    # Virtual paper-trading ledger (append-only)
+    # ------------------------------------------------------------------ #
+    def save_paper_order(self, order: PaperOrder) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO paper_orders (
+                        order_id, cohort, prediction_id, ticker, side, signal_session,
+                        planned_entry_session, planned_exit_session, quantity, ref_price,
+                        reason, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        order.order_id,
+                        order.cohort,
+                        order.prediction_id,
+                        order.ticker.upper(),
+                        order.side,
+                        order.signal_session.isoformat(),
+                        order.planned_entry_session.isoformat(),
+                        order.planned_exit_session.isoformat(),
+                        order.quantity,
+                        order.ref_price,
+                        order.reason,
+                        _dt(order.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper order {order.order_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_paper_order(row: sqlite3.Row) -> PaperOrder:
+        return PaperOrder(
+            order_id=row["order_id"],
+            cohort=row["cohort"],
+            prediction_id=row["prediction_id"],
+            ticker=row["ticker"],
+            side=row["side"],
+            signal_session=date.fromisoformat(row["signal_session"]),
+            planned_entry_session=date.fromisoformat(row["planned_entry_session"]),
+            planned_exit_session=date.fromisoformat(row["planned_exit_session"]),
+            quantity=row["quantity"],
+            ref_price=row["ref_price"],
+            reason=row["reason"],
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def get_paper_order(self, order_id: str) -> PaperOrder | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM paper_orders WHERE order_id = ?", (order_id,)).fetchone()
+        return self._row_to_paper_order(row) if row is not None else None
+
+    def list_paper_orders(
+        self, *, cohort: str | None = None, signal_session: date | None = None, limit: int = 2000
+    ) -> list[PaperOrder]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if cohort is not None:
+            clauses.append("cohort = ?")
+            params.append(cohort)
+        if signal_session is not None:
+            clauses.append("signal_session = ?")
+            params.append(signal_session.isoformat())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM paper_orders {where} "
+            "ORDER BY signal_session ASC, ticker ASC, order_id ASC LIMIT ?"
+        )
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_paper_order(row) for row in rows]
+
+    def save_paper_order_skip(self, skip: PaperOrderSkip) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO paper_order_skips (order_id, reason, recorded_at) VALUES (?, ?, ?)",
+                    (skip.order_id, skip.reason, _dt(skip.recorded_at)),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper order skip {skip.order_id!r} already recorded") from exc
+
+    def list_paper_order_skips(self) -> list[PaperOrderSkip]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_order_skips ORDER BY recorded_at ASC, order_id ASC"
+            ).fetchall()
+        return [
+            PaperOrderSkip(
+                order_id=row["order_id"],
+                reason=row["reason"],
+                recorded_at=_parse_dt(row["recorded_at"]),
+            )
+            for row in rows
+        ]
+
+    def get_paper_order_skip(self, order_id: str) -> PaperOrderSkip | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM paper_order_skips WHERE order_id = ?", (order_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return PaperOrderSkip(
+            order_id=row["order_id"],
+            reason=row["reason"],
+            recorded_at=_parse_dt(row["recorded_at"]),
+        )
+
+    def save_paper_fill(self, fill: PaperFill) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO paper_fills (
+                        fill_id, order_id, cohort, prediction_id, ticker, side, session,
+                        quantity, price, commission, slippage_cost, notional, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fill.fill_id,
+                        fill.order_id,
+                        fill.cohort,
+                        fill.prediction_id,
+                        fill.ticker.upper(),
+                        fill.side,
+                        fill.session.isoformat(),
+                        fill.quantity,
+                        fill.price,
+                        fill.commission,
+                        fill.slippage_cost,
+                        fill.notional,
+                        _dt(fill.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper fill {fill.fill_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_paper_fill(row: sqlite3.Row) -> PaperFill:
+        return PaperFill(
+            fill_id=row["fill_id"],
+            order_id=row["order_id"],
+            cohort=row["cohort"],
+            prediction_id=row["prediction_id"],
+            ticker=row["ticker"],
+            side=row["side"],
+            session=date.fromisoformat(row["session"]),
+            quantity=row["quantity"],
+            price=row["price"],
+            commission=row["commission"],
+            slippage_cost=row["slippage_cost"],
+            notional=row["notional"],
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def list_paper_fills(self, *, cohort: str | None = None, limit: int = 4000) -> list[PaperFill]:
+        sql = "SELECT * FROM paper_fills"
+        params: list[Any] = []
+        if cohort is not None:
+            sql += " WHERE cohort = ?"
+            params.append(cohort)
+        sql += " ORDER BY session ASC, ticker ASC, fill_id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_paper_fill(row) for row in rows]
+
+    def save_paper_position(self, position: PaperPosition) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO paper_positions (
+                        position_id, order_id, fill_id, cohort, prediction_id, ticker, side,
+                        quantity, entry_session, entry_price, entry_commission,
+                        planned_exit_session, opened_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        position.position_id,
+                        position.order_id,
+                        position.fill_id,
+                        position.cohort,
+                        position.prediction_id,
+                        position.ticker.upper(),
+                        position.side,
+                        position.quantity,
+                        position.entry_session.isoformat(),
+                        position.entry_price,
+                        position.entry_commission,
+                        position.planned_exit_session.isoformat(),
+                        _dt(position.opened_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper position {position.position_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_paper_position(row: sqlite3.Row) -> PaperPosition:
+        return PaperPosition(
+            position_id=row["position_id"],
+            order_id=row["order_id"],
+            fill_id=row["fill_id"],
+            cohort=row["cohort"],
+            prediction_id=row["prediction_id"],
+            ticker=row["ticker"],
+            side=row["side"],
+            quantity=row["quantity"],
+            entry_session=date.fromisoformat(row["entry_session"]),
+            entry_price=row["entry_price"],
+            entry_commission=row["entry_commission"],
+            planned_exit_session=date.fromisoformat(row["planned_exit_session"]),
+            opened_at=_parse_dt(row["opened_at"]),
+        )
+
+    def list_paper_positions(
+        self, *, cohort: str | None = None, limit: int = 4000
+    ) -> list[PaperPosition]:
+        sql = "SELECT * FROM paper_positions"
+        params: list[Any] = []
+        if cohort is not None:
+            sql += " WHERE cohort = ?"
+            params.append(cohort)
+        sql += " ORDER BY entry_session ASC, ticker ASC, position_id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_paper_position(row) for row in rows]
+
+    def get_paper_position(self, position_id: str) -> PaperPosition | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM paper_positions WHERE position_id = ?", (position_id,)
+            ).fetchone()
+        return self._row_to_paper_position(row) if row is not None else None
+
+    def save_paper_close(self, close: PaperClose) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO paper_closes (
+                        close_id, position_id, order_id, prediction_id, cohort, ticker, side,
+                        quantity, exit_session, exit_price, exit_commission, exit_slippage_cost,
+                        gross_pnl, net_pnl, return_pct, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        close.close_id,
+                        close.position_id,
+                        close.order_id,
+                        close.prediction_id,
+                        close.cohort,
+                        close.ticker.upper(),
+                        close.side,
+                        close.quantity,
+                        close.exit_session.isoformat(),
+                        close.exit_price,
+                        close.exit_commission,
+                        close.exit_slippage_cost,
+                        close.gross_pnl,
+                        close.net_pnl,
+                        close.return_pct,
+                        _dt(close.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper close {close.close_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_paper_close(row: sqlite3.Row) -> PaperClose:
+        return PaperClose(
+            close_id=row["close_id"],
+            position_id=row["position_id"],
+            order_id=row["order_id"],
+            prediction_id=row["prediction_id"],
+            cohort=row["cohort"],
+            ticker=row["ticker"],
+            side=row["side"],
+            quantity=row["quantity"],
+            exit_session=date.fromisoformat(row["exit_session"]),
+            exit_price=row["exit_price"],
+            exit_commission=row["exit_commission"],
+            exit_slippage_cost=row["exit_slippage_cost"],
+            gross_pnl=row["gross_pnl"],
+            net_pnl=row["net_pnl"],
+            return_pct=row["return_pct"],
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def list_paper_closes(
+        self, *, cohort: str | None = None, limit: int = 4000
+    ) -> list[PaperClose]:
+        sql = "SELECT * FROM paper_closes"
+        params: list[Any] = []
+        if cohort is not None:
+            sql += " WHERE cohort = ?"
+            params.append(cohort)
+        sql += " ORDER BY exit_session ASC, ticker ASC, close_id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_paper_close(row) for row in rows]
+
+    def get_paper_close_for_position(self, position_id: str) -> PaperClose | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM paper_closes WHERE position_id = ?", (position_id,)
+            ).fetchone()
+        return self._row_to_paper_close(row) if row is not None else None
+
+    def save_paper_snapshot(self, snapshot: PaperSnapshot) -> None:
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO paper_snapshots (
+                        snapshot_id, cohort, session, cash, positions_value, nav,
+                        gross_exposure, net_exposure, realized_pnl_cum, unrealized_pnl,
+                        drawdown, costs_cum, turnover_cum, benchmark_close, open_positions,
+                        details_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        snapshot.snapshot_id,
+                        snapshot.cohort,
+                        snapshot.session.isoformat(),
+                        snapshot.cash,
+                        snapshot.positions_value,
+                        snapshot.nav,
+                        snapshot.gross_exposure,
+                        snapshot.net_exposure,
+                        snapshot.realized_pnl_cum,
+                        snapshot.unrealized_pnl,
+                        snapshot.drawdown,
+                        snapshot.costs_cum,
+                        snapshot.turnover_cum,
+                        snapshot.benchmark_close,
+                        snapshot.open_positions,
+                        json.dumps(snapshot.details),
+                        _dt(snapshot.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(f"paper snapshot {snapshot.snapshot_id!r} already recorded") from exc
+
+    @staticmethod
+    def _row_to_paper_snapshot(row: sqlite3.Row) -> PaperSnapshot:
+        return PaperSnapshot(
+            snapshot_id=row["snapshot_id"],
+            cohort=row["cohort"],
+            session=date.fromisoformat(row["session"]),
+            cash=row["cash"],
+            positions_value=row["positions_value"],
+            nav=row["nav"],
+            gross_exposure=row["gross_exposure"],
+            net_exposure=row["net_exposure"],
+            realized_pnl_cum=row["realized_pnl_cum"],
+            unrealized_pnl=row["unrealized_pnl"],
+            drawdown=row["drawdown"],
+            costs_cum=row["costs_cum"],
+            turnover_cum=row["turnover_cum"],
+            benchmark_close=row["benchmark_close"],
+            open_positions=row["open_positions"],
+            details=json.loads(row["details_json"] or "{}"),
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def get_paper_snapshot(self, cohort: str, session: date) -> PaperSnapshot | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM paper_snapshots WHERE cohort = ? AND session = ?",
+                (cohort, session.isoformat()),
+            ).fetchone()
+        return self._row_to_paper_snapshot(row) if row is not None else None
+
+    def list_paper_snapshots(
+        self, *, cohort: str | None = None, limit: int = 1000
+    ) -> list[PaperSnapshot]:
+        """Snapshots oldest first (then callers can slice recent)."""
+        sql = "SELECT * FROM paper_snapshots"
+        params: list[Any] = []
+        if cohort is not None:
+            sql += " WHERE cohort = ?"
+            params.append(cohort)
+        sql += " ORDER BY session ASC, cohort ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_paper_snapshot(row) for row in rows]
 
 
 __all__ = [

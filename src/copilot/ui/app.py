@@ -702,6 +702,71 @@ def render_history_tab(data: ui_data.DashboardData, ticker: str | None) -> None:
     st.dataframe(_runs_frame(runs), hide_index=True)
 
 
+def render_paper_tab(db_path: str, settings: Settings) -> None:
+    """Read-only view of the virtual daily/weekly paper-trading loop and reports."""
+    st.subheader("Virtual paper-trading research loop")
+    st.caption(
+        "Paper simulation only — no broker, no real orders, not investment advice. The fixed "
+        "pre-registered pool is screened deterministically, the top 25 names get audited 1-day "
+        "`daily_primary` calls, and up to 10 passing non-flat calls become virtual trades at the "
+        "next open. The weekly cohort is separate (Friday close signal, Monday open, Friday close)."
+    )
+    paper = ui_data.load_paper_data(db_path, settings=settings)
+    if not paper["exists"]:
+        st.info("No database exists yet. Run the post-close loop (`scripts/daily_loop.sh`) to populate it.")
+        return
+    summary = paper.get("summary") or {}
+    for key, label in (("daily", "Daily cohort"), ("weekly", "Weekly cohort")):
+        cohort = (summary.get("cohorts") or {}).get(key) or {}
+        st.markdown(f"### {label}")
+        cols = st.columns(4)
+        cols[0].metric("NAV", f"${cohort.get('nav', 0):,.2f}")
+        cols[1].metric("Total return", f"{cohort.get('total_return', 0.0):+.2%}")
+        bmk = cohort.get("benchmark_return")
+        cols[2].metric("SPY benchmark", "n/a" if bmk is None else f"{bmk:+.2%}")
+        cols[3].metric("Max drawdown", f"{cohort.get('drawdown', 0.0):.2%}")
+        cols2 = st.columns(4)
+        cols2[0].metric("Realized P&L", f"${cohort.get('realized_pnl', 0.0):,.2f}")
+        cols2[1].metric("Costs", f"${cohort.get('costs_cum', 0.0):,.2f}")
+        cols2[2].metric("Open / pending", f"{cohort.get('open_positions', 0)} / {cohort.get('pending_orders', 0)}")
+        cols2[3].metric("Orders / closes", f"{cohort.get('orders', 0)} / {cohort.get('closes', 0)}")
+        snapshots = cohort.get("snapshots") or []
+        if snapshots:
+            st.dataframe(pd.DataFrame(snapshots), hide_index=True)
+        else:
+            st.caption("No session snapshots yet.")
+    scans = paper.get("scans") or []
+    if scans:
+        st.markdown("### Recent pool scans")
+        st.dataframe(pd.DataFrame([
+            {
+                "session": s["as_of_session"],
+                "pool": s["pool_name"],
+                "pool_size": s["pool_size"],
+                "screened": s["screened"],
+                "selected": len(s["selected"]),
+                "call_slots": s["call_slots"],
+                "warnings": "; ".join(s["warnings"]),
+            }
+            for s in scans
+        ]), hide_index=True)
+    attempts = paper.get("call_attempts") or []
+    if attempts:
+        st.markdown("### Recent audited call attempts")
+        st.dataframe(pd.DataFrame(attempts[::-1][:60]), hide_index=True)
+    closes = paper.get("closes") or []
+    if closes:
+        st.markdown("### Recent virtual closes")
+        st.dataframe(pd.DataFrame(closes[::-1][:60]), hide_index=True)
+    reports = paper.get("reports") or []
+    st.markdown("### Deterministic reports")
+    if not reports:
+        st.caption("No reports have been written yet.")
+    for report in reports:
+        links = ", ".join(f"{ext.upper()}: `{name}`" for ext, name in sorted((report.get("files") or {}).items()))
+        st.markdown(f"- **{report['name']}** — {links}")
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _current_prices(ticker: str, cache_dir: str, refresh_generation: int) -> dict:
     """Fetch current daily bars from Yahoo Finance, retaining cache errors for honest labelling."""
@@ -1794,8 +1859,8 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    tab_today, tab_all, tab_discovery, tab_track, tab_evidence, tab_valuation, tab_history = st.tabs(
-        ["Today", "Predictions & quality", "Discovery", "Track record", "Decision details", "DCF & scenarios", "Run history"]
+    tab_today, tab_all, tab_discovery, tab_track, tab_paper, tab_evidence, tab_valuation, tab_history = st.tabs(
+        ["Today", "Predictions & quality", "Discovery", "Track record", "Paper loop", "Decision details", "DCF & scenarios", "Run history"]
     )
     with tab_today:
         render_current_alignment(data, ticker, settings)
@@ -1812,6 +1877,9 @@ def main() -> None:
         render_scorecard_tab(data)
         render_research_quality(data, db_path)
         render_golden_report(data, settings)
+
+    with tab_paper:
+        render_paper_tab(db_path, settings)
 
     with tab_evidence:
         run = ui_data.latest_run(data, ticker)

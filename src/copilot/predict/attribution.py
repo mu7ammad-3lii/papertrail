@@ -164,12 +164,19 @@ def review_pending_outcomes(
     *,
     benchmark_prices: pd.DataFrame | None = None,
     reviewed_at: datetime | None = None,
+    as_of_session: date | None = None,
 ) -> list[OutcomeReview]:
-    """Create post-mortems for every resolved outcome that does not have one yet. Idempotent."""
+    """Create post-mortems for every resolved outcome that does not have one yet. Idempotent.
+
+    When ``as_of_session`` is provided only outcomes whose ``exit_session`` is on/before it
+    are reviewed, keeping historical research replays free of look-ahead.
+    """
     existing = {(r.prediction_id, r.horizon_days) for r in store.list_outcome_reviews()}
     predictions = {p.prediction_id: p for p in store.list_predictions()}
     newly: list[OutcomeReview] = []
     for outcome in store.list_outcomes():
+        if as_of_session is not None and outcome.exit_session > as_of_session:
+            continue
         key = (outcome.prediction_id, outcome.horizon_days)
         if key in existing:
             continue

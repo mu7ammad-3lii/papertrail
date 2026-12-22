@@ -38,8 +38,10 @@ import numpy as np
 import pandas as pd
 
 from copilot.predict.contract import (
+    DAILY_SERIES,
     DISCOVERY_SERIES,
     EVENT_SERIES,
+    HORIZON_DAILY_DAYS,
     HORIZON_PRIMARY_DAYS,
     HORIZON_SECONDARY_DAYS,
     PRIMARY_SERIES,
@@ -340,11 +342,11 @@ def scorecards(
     bootstrap_resamples: int = BOOTSTRAP_RESAMPLES,
     seed: int = BOOTSTRAP_SEED,
 ) -> list[Scorecard]:
-    """All five reportable slices: primary 5d then 1d; event 5d then 1d; discovery 5d.
+    """All six reportable slices: primary 5d/1d, event 5d/1d, discovery 5d, daily 1d.
 
-    Discovery calls are only scored at the primary 5-trading-day horizon; when
-    ``prices_by_ticker`` is supplied the ``momentum_20d`` baseline is computed for every
-    slice on the identical resolved sample, including discovery.
+    Discovery calls are only scored at the primary 5-trading-day horizon and the autonomous
+    daily loop series at 1 trading day; when ``prices_by_ticker`` is supplied the
+    ``momentum_20d`` baseline is computed for every slice on the identical resolved sample.
     """
     slices = (
         (PRIMARY_SERIES, HORIZON_PRIMARY_DAYS),
@@ -352,6 +354,7 @@ def scorecards(
         (EVENT_SERIES, HORIZON_PRIMARY_DAYS),
         (EVENT_SERIES, HORIZON_SECONDARY_DAYS),
         (DISCOVERY_SERIES, HORIZON_PRIMARY_DAYS),
+        (DAILY_SERIES, HORIZON_DAILY_DAYS),
     )
     return [
         compute_scorecard(

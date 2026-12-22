@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import uuid
 from datetime import date
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from copilot.agents.explorer import run_discovery
@@ -361,6 +362,38 @@ async def api_llm_budget(request: Request) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
+REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:md|json|pdf)$")
+
+
+async def api_paper(request: Request) -> JSONResponse:
+    settings = get_settings()
+    db_path = request.query_params.get("db")
+    payload = await run_in_threadpool(
+        ui_data.load_paper_data,
+        db_path or settings.db_path,
+        settings=settings,
+    )
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+async def api_report(request: Request) -> Response:
+    """Serve one deterministic report file from the configured reports directory."""
+    name = request.query_params.get("name", "")
+    if not REPORT_NAME_RE.match(name) or ".." in name:
+        return JSONResponse({"error": "invalid report name"}, status_code=400)
+    settings = get_settings()
+    path = (settings.data_dir / "reports" / name).resolve()
+    root = (settings.data_dir / "reports").resolve()
+    if path.parent != root or not path.is_file():
+        return JSONResponse({"error": "report not found"}, status_code=404)
+    media = {
+        ".md": "text/markdown; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".pdf": "application/pdf",
+    }[path.suffix.lower()]
+    return FileResponse(path, media_type=media, filename=name)
+
+
 def _dcf_response(body: dict[str, Any], settings: Settings) -> JSONResponse:
     ticker = str(body.get("ticker", DEFAULT_WATCHLIST[0])).upper()
     growth = float(body.get("growth_rate", 0.08))
@@ -562,6 +595,8 @@ def create_app() -> Starlette:
         Route("/", index, methods=["GET"]),
         Route("/api/dashboard", api_dashboard, methods=["GET"]),
         Route("/api/llm_budget", api_llm_budget, methods=["GET"]),
+        Route("/api/paper", api_paper, methods=["GET"]),
+        Route("/api/report", api_report, methods=["GET"]),
         Route("/api/dcf", api_dcf, methods=["POST"]),
         Route("/api/discover", api_discover, methods=["POST"]),
         Route("/api/discovery_history", api_discovery_history, methods=["GET"]),
