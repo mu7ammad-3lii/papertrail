@@ -31,7 +31,11 @@ from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, UNTRA
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.predict.contract import DISCOVERY_SERIES, PRIMARY_SERIES
-from copilot.predict.discovery import discovery_excluded_tickers, persist_discovery_scan
+from copilot.predict.discovery import (
+    discovery_excluded_tickers,
+    persist_discovery_scan,
+    tracked_tickers,
+)
 from copilot.predict.memory import build_memory_digest
 from copilot.predict.runner import default_providers, run_weekly
 from copilot.storage import CopilotStore, ResearchRunRecord
@@ -195,9 +199,15 @@ def _build_dashboard_payload(
     provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
     budget = llm_budget_status(settings)
 
+    # Tracked stocks: the fixed watchlist plus any ticker added by Deep Analyze
+    # (a weekly_primary call makes a Discovery name tracked automatically).
+    store = CopilotStore(chosen_db) if raw_data.exists else None
+    tracked = tracked_tickers(store)
+    base_watchlist = {t.upper() for t in DEFAULT_WATCHLIST}
+
     # Watchlist summary strip (with sparklines + latest prediction status).
     watchlist_items: list[dict[str, Any]] = []
-    for sym in DEFAULT_WATCHLIST:
+    for sym in tracked:
         sym_preds = [p for p in data.predictions if p.ticker == sym and p.series == "weekly_primary"]
         latest_p = max(sym_preds, key=lambda p: (p.as_of_session, p.created_at)) if sym_preds else None
         series = _load_price_series(sym, settings, max_bars=22)
@@ -208,6 +218,7 @@ def _build_dashboard_payload(
         watchlist_items.append(
             {
                 "ticker": sym,
+                "source": "watchlist" if sym in base_watchlist else "discovery",
                 "last_close": last_close,
                 "day_delta": round(day_delta, 4),
                 "spark": closes[-16:],
@@ -257,7 +268,7 @@ def _build_dashboard_payload(
     primary_sc = next((sc for sc in data.scorecards if sc.series == "weekly_primary" and sc.horizon_days == 5), None)
     memory = (
         build_memory_digest(
-            CopilotStore(chosen_db),
+            store or CopilotStore(chosen_db),
             ticker=ticker,
             series=PRIMARY_SERIES,
             as_of_session=date.today(),
@@ -285,6 +296,7 @@ def _build_dashboard_payload(
             "fixture": len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE),
         },
         "watchlist": watchlist_items,
+        "tracked_tickers": list(tracked),
         "latest_prediction": pred_dict,
         "latest_run": _serialize_run(latest_run_obj) if latest_run_obj else None,
         "prices": _load_price_series(ticker, settings, max_bars=45),

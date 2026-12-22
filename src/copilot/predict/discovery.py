@@ -49,6 +49,25 @@ from copilot.storage import CopilotStore, DiscoveryIdeaRecord, DuplicateRecordEr
 DISCOVERY_PROMPT_VERSION = f"{PROMPT_VERSION}-discovery"
 
 
+def tracked_tickers(store: CopilotStore | None = None) -> tuple[str, ...]:
+    """Current tracked-stock list: the fixed watchlist first, then Discovery additions.
+
+    Clicking **Deep Analyze** on a Discovery idea records a ``weekly_primary``
+    call for that ticker (the prediction log is append-only), so the ticker is
+    automatically part of the tracked stocks from then on. When a store is
+    supplied, every ticker with a weekly call is appended in sorted order;
+    the fixed watchlist keeps its canonical order at the front.
+    """
+    tracked = [t.upper() for t in DEFAULT_WATCHLIST]
+    if store is not None:
+        seen = set(tracked)
+        extras = sorted(
+            {p.ticker.upper() for p in store.list_predictions(series=PRIMARY_SERIES)} - seen
+        )
+        tracked.extend(extras)
+    return tuple(tracked)
+
+
 def discovery_excluded_tickers(store: CopilotStore | None = None) -> tuple[str, ...]:
     """Tickers Discovery must never screen: the watchlist plus any weekly-tracked name.
 
@@ -57,10 +76,7 @@ def discovery_excluded_tickers(store: CopilotStore | None = None) -> tuple[str, 
     to full deep analysis) is also treated as tracked, so Discovery keeps surfacing
     genuinely new ideas instead of re-predicting names already in the log.
     """
-    tracked = {t.upper() for t in DEFAULT_WATCHLIST}
-    if store is not None:
-        tracked.update(p.ticker.upper() for p in store.list_predictions(series=PRIMARY_SERIES))
-    return tuple(sorted(tracked))
+    return tuple(sorted(tracked_tickers(store)))
 
 
 def prediction_from_discovery_idea(
@@ -493,6 +509,7 @@ __all__ = [
     "main",
     "persist_discovery_scan",
     "prediction_from_discovery_idea",
+    "tracked_tickers",
 ]
 
 

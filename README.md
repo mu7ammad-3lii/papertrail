@@ -206,7 +206,12 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   from a Discovery scan. Discovery scans only **untracked** names: the fixed
   watchlist and any ticker that already has a `weekly_primary` call are excluded
   before screening (custom lists are filtered too, with a scan-note warning), so
-  Discovery never duplicates names already in the prediction log. Live scans use
+  Discovery never duplicates names already in the prediction log. Clicking
+  **Deep Analyze** on a discovery idea records its `weekly_primary` call and
+  promotes that ticker into the tracked stocks (HUD left rail under **Tracked
+  from Discovery**, Streamlit sidebar list), so it stays visible in Today and is
+  excluded from future Discovery scans; discovery-only calls never change
+  tracked stocks. Live scans use
   a pre-registered universe of 151 liquid US large caps outside the watchlist
   (`UNTRACKED_DISCOVERY_UNIVERSE` in `engines/screener.py`), so Discovery keeps
   surfacing fresh names even after earlier ideas are deep-analyzed into weekly
@@ -342,7 +347,10 @@ Track Record tab showing all five scorecards. Scanning persists ideas to
 the next `--mode resolve` run fills their 5-day outcomes automatically. Clicking
 an idea card, a candidate row or a saved-log row starts a deep analysis in place
 without leaving the Discovery tab, so several tickers can be queued and scanned
-in sequence; completed names switch to **VIEW … IN TODAY**.
+in sequence; completed names switch to **VIEW … IN TODAY**. Tickers added this
+way appear in the HUD left rail under **Tracked from Discovery** (and in the
+Streamlit **Tracked stocks** selector), carry a `TRACKED` tag, and are skipped
+by later Discovery scans.
 
 Both the HUD and Streamlit headers include an **LLM Budget** strip showing the
 active key (masked suffix/key number only), whether automatic rotation is on,

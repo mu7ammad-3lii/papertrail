@@ -30,13 +30,13 @@ import streamlit as st
 
 from copilot.agents.explorer import run_discovery
 from copilot.agents.llm import LLMClient, llm_budget_status
-from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
+from copilot.config import Settings, get_settings
 from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.ingest.peer_comps import PEER_TICKERS, load_operating_peer_rows
 from copilot.predict.contract import DISCOVERY_SERIES
-from copilot.predict.discovery import discovery_excluded_tickers, persist_discovery_scan
+from copilot.predict.discovery import discovery_excluded_tickers, persist_discovery_scan, tracked_tickers
 from copilot.predict.memory import build_memory_digest
 from copilot.predict.runner import default_providers, run_weekly
 from copilot.predict.scoring import format_scorecard
@@ -1088,6 +1088,8 @@ def render_discovery_tab(db_path: str, settings) -> None:
         "Stage 1 screens a universe deterministically (EMA trend, RSI, MACD, ATR stops, 8-K catalysts). "
         "Stage 2 asks the cheap-tier LLM to propose grounded trade setups verified against the shortlist. "
         "Watchlist names (and any ticker with a weekly call) are excluded so Discovery surfaces only new ideas. "
+        "Clicking Deep Analyze on a Discovery idea records its weekly call, adds that ticker to tracked stocks, "
+        "and excludes it from future scans. "
         f"Live scans use {len(UNTRACKED_DISCOVERY_UNIVERSE)} pre-registered US large caps; "
         f"offline scans use the {len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)} fixture-backed names."
     )
@@ -1696,9 +1698,13 @@ def main() -> None:
     _llm_budget_fragment(settings)
 
     with st.sidebar:
-        st.header("Watchlist")
-        ticker = st.selectbox("Choose a company", options=list(DEFAULT_WATCHLIST), key="active_ticker", label_visibility="collapsed")
-        st.caption("Select a ticker to open its latest saved forecast and market comparison.")
+        st.header("Tracked stocks")
+        tracked_options = list(tracked_tickers(CopilotStore(Path(settings.db_path))))
+        ticker = st.selectbox("Choose a company", options=tracked_options, key="active_ticker", label_visibility="collapsed")
+        st.caption(
+            "Watchlist names plus tickers added to tracking when a Discovery idea is deep-analyzed. "
+            "Select a ticker to open its latest saved forecast and market comparison."
+        )
         with st.expander("Demo data and advanced settings"):
             db_path = st.text_input("Database file", value=str(settings.db_path))
             fixtures_ready = (settings.fixtures_dir / "edgar").is_dir() and (
@@ -1732,7 +1738,10 @@ def main() -> None:
                     else:
                         row = result_rows[0] if result_rows else {}
                         if row.get("direction"):
-                            st.success(f"Accepted {row['direction'].upper()} forecast for the {row.get('session')} close.")
+                            st.success(
+                                f"Accepted {row['direction'].upper()} forecast for the {row.get('session')} close. "
+                                f"{ticker} is in your tracked stocks."
+                            )
                             st.rerun()
                         elif row.get("status") == "rejected_audit":
                             st.error("The draft failed evidence checks and was not saved. See Run history.")

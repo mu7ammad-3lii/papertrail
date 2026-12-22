@@ -269,6 +269,17 @@
   .tc-badge.up { color: var(--up); border-color: var(--up); background: var(--up-soft); }
   .tc-badge.flat { color: var(--flat); border-color: var(--flat); background: var(--flat-soft); }
   .tc-badge.down { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+  .watchlist-group-label {
+    margin: 8px 0 0; padding-top: 8px; border-top: 1px dashed var(--border);
+    font-family: var(--mono); font-size: 9px; font-weight: 800; letter-spacing: .12em;
+    color: var(--accent); text-transform: uppercase;
+  }
+  .tracked-tag {
+    display: inline-block; margin-left: 5px; padding: 1px 4px; border-radius: 3px;
+    font-family: var(--mono); font-size: 8px; font-weight: 800; letter-spacing: .08em;
+    color: var(--accent); background: var(--accent-soft); border: 1px solid var(--border-strong);
+    vertical-align: middle;
+  }
 
   .cta-btn {
     width: 100%;
@@ -796,16 +807,17 @@ function trajectorySVG(prices, pred) {
 function renderWatchlist() {
   const d = state.data;
   const box = document.getElementById("watchlistContainer");
-  box.innerHTML = d.watchlist.map((w) => {
+  const card = (w) => {
     const sel = w.ticker === state.ticker ? "selected" : "";
     const dir = w.direction || "none";
     const col = dir === "up" ? "var(--up)" : dir === "down" ? "var(--down)" : dir === "flat" ? "var(--flat)" : "var(--accent)";
     const dSign = w.day_delta >= 0 ? "+" : "";
     const dCol = w.day_delta >= 0 ? "var(--up)" : "var(--down)";
+    const trackedTag = w.source === "discovery" ? `<span class="tracked-tag" title="Tracked from Discovery after Deep Analyze">TRACKED</span>` : "";
     return `<div class="ticker-card ${sel}" data-sym="${w.ticker}">
       <div class="tc-top">
         <div>
-          <div class="tc-sym">${w.ticker}</div>
+          <div class="tc-sym">${w.ticker}${trackedTag}</div>
           ${sparkSVG(w.spark, col)}
         </div>
         <div style="display:flex;align-items:center;gap:7px;">
@@ -821,7 +833,13 @@ function renderWatchlist() {
         <span class="mono" style="font-size:9.5px;color:var(--muted);">${w.deadband ? `DB ±${(w.deadband*100).toFixed(2)}%` : "—"}</span>
       </div>
     </div>`;
-  }).join("");
+  };
+  const base = d.watchlist.filter((w) => w.source !== "discovery");
+  const added = d.watchlist.filter((w) => w.source === "discovery");
+  box.innerHTML = base.map(card).join("") +
+    (added.length
+      ? `<div class="watchlist-group-label">TRACKED FROM DISCOVERY · ${added.length}</div>` + added.map(card).join("")
+      : "");
   box.querySelectorAll(".ticker-card").forEach((el) => {
     el.onclick = () => loadDashboard(el.dataset.sym, state.aiOnly);
   });
@@ -1025,14 +1043,19 @@ function renderPQ() {
   `;
 }
 
+function isTrackedTicker(sym) {
+  const t = String(sym || "").toUpperCase();
+  return (state.data?.tracked_tickers || []).some((x) => String(x).toUpperCase() === t);
+}
+
 function discScanButton(sym) {
   const t = String(sym || "").toUpperCase();
   const st = state.deepScan[t];
   if (st === "running") {
     return `<button class="theme-btn disc-deep-btn" data-sym="${esc(t)}" disabled>⏳ ANALYZING…</button>`;
   }
-  if (st && st.status === "done") {
-    return `<button class="theme-btn disc-view-btn" data-sym="${esc(t)}" title="Deep analysis complete — open in Today">✓ VIEW ${esc(t)} IN TODAY</button>`;
+  if (isTrackedTicker(t) || (st && st.status === "done")) {
+    return `<button class="theme-btn disc-view-btn" data-sym="${esc(t)}" title="Tracked stock — open in Today">✓ VIEW ${esc(t)} IN TODAY</button>`;
   }
   if (st && st.status === "error") {
     return `<button class="theme-btn disc-retry-btn" data-sym="${esc(t)}" title="${esc(st.error || "Analysis failed")}">↻ RETRY DEEP ANALYZE ${esc(t)}</button>`;
@@ -1049,13 +1072,13 @@ async function openInToday(sym) {
 async function runDeepAnalyze(sym) {
   sym = String(sym || "").toUpperCase();
   if (!sym) return;
+  const cur = state.deepScan[sym];
+  if (cur === "running") return;
+  if (isTrackedTicker(sym) || (cur && cur.status === "done")) { await openInToday(sym); return; }
   if (!state.data?.system?.live_ready) {
     toast("Configure a live API key in .env to run full AI analysis.");
     return;
   }
-  const cur = state.deepScan[sym];
-  if (cur === "running") return;
-  if (cur && cur.status === "done") { await openInToday(sym); return; }
   state.deepScan[sym] = "running";
   renderMain();
   toast(`Deep analysis started for ${sym}. You can keep selecting other stocks while it runs.`);
@@ -1076,10 +1099,10 @@ async function runDeepAnalyze(sym) {
       const status = r.status || "recorded";
       if (status === "duplicate") {
         state.deepScan[sym] = { status: "done", result: r };
-        toast(`${sym} already has a weekly call for the ${r.session || "current"} cycle — no duplicate prediction recorded. Click "VIEW ${sym} IN TODAY" to inspect it.`);
+        toast(`${sym} already has a weekly call for the ${r.session || "current"} cycle — no duplicate prediction recorded. ${sym} is in your tracked stocks. Click "VIEW ${sym} IN TODAY" to inspect it.`);
       } else if (status === "recorded") {
         state.deepScan[sym] = { status: "done", result: r };
-        toast(`Analysis complete for ${sym} (recorded for ${r.session || "latest session"}). Click "VIEW ${sym} IN TODAY" or the row to inspect it.`);
+        toast(`Analysis complete for ${sym} (recorded for ${r.session || "latest session"}). ${sym} added to tracked stocks. Click "VIEW ${sym} IN TODAY" or the row to inspect it.`, 6500);
       } else {
         const reason = r.error || status;
         state.deepScan[sym] = { status: "error", error: reason };
@@ -1101,6 +1124,9 @@ function renderDiscovery() {
   const discLive = discSizes.live ?? 151;
   const discFixture = discSizes.fixture ?? 12;
   const discCount = cfg.offline ? discFixture : discLive;
+  const trackedAll = Array.isArray(state.data?.tracked_tickers) ? state.data.tracked_tickers : [];
+  const trackedBase = (state.data?.watchlist || []).filter((w) => w.source !== "discovery").length || 10;
+  const trackedAdded = Math.max(0, trackedAll.length - trackedBase);
   const byTicker = {};
   if (res && res.candidates) {
     res.candidates.forEach((c) => { byTicker[c.ticker] = c; });
@@ -1139,7 +1165,7 @@ function renderDiscovery() {
         </label>
         <button class="theme-btn" id="discRunBtn" style="border-color:var(--accent);color:var(--accent);">SCAN UNIVERSE</button>
       </div>
-      <div class="hc-sub" style="margin-top:8px;">Tracked watchlist names (NVDA, MSFT, AAPL, GOOGL, AMZN, JPM, XOM, JNJ, WMT, CAT) and any ticker that already has a weekly call are excluded automatically — Discovery only surfaces new ideas. Scanning uses ${cfg.offline ? `${discFixture} fixture-backed names (offline stub)` : `${discLive} pre-registered US large caps (live)`}; the offline fixtures are a subset of the live universe. If every name in the selected universe is already tracked, Discovery reports 0 scanned instead of reusing tracked names.</div>
+      <div class="hc-sub" style="margin-top:8px;">Tracked stocks: ${trackedAll.length} total — watchlist (${trackedBase}) + ${trackedAdded} added from Discovery. Clicking DEEP ANALYZE on a discovery idea records its weekly call, adds the ticker to tracked stocks, and excludes it from future scans. Scanning uses ${cfg.offline ? `${discFixture} fixture-backed names (offline stub)` : `${discLive} pre-registered US large caps (live)`}; the offline fixtures are a subset of the live universe. If every name in the selected universe is already tracked, Discovery reports 0 scanned instead of reusing tracked names.</div>
     </div>
     ${res ? `
       <div class="kpi-grid-4">
@@ -1473,8 +1499,8 @@ document.getElementById("analyzeBtn").onclick = async () => {
       toast("Analysis error: " + out.error);
     } else {
       const st = out.result?.status || "recorded";
-      if (st === "duplicate") toast(`${sym} already has a weekly call for the ${out.result?.session || "current"} cycle — no duplicate prediction recorded.`);
-      else if (st === "recorded") toast(`Analysis complete for ${sym} (recorded for ${out.result?.session || "latest session"}).`);
+      if (st === "duplicate") toast(`${sym} already has a weekly call for the ${out.result?.session || "current"} cycle — no duplicate prediction recorded. ${sym} is in your tracked stocks.`);
+      else if (st === "recorded") toast(`Analysis complete for ${sym} (recorded for ${out.result?.session || "latest session"}). ${sym} added to tracked stocks.`);
       else toast(`Analysis for ${sym} not accepted (${st}): ${out.result?.error || "see Run History for details"}`, 6500);
       await loadDashboard(sym, state.aiOnly);
     }

@@ -24,6 +24,7 @@ from copilot.predict.discovery import (
     discovery_excluded_tickers,
     persist_discovery_scan,
     prediction_from_discovery_idea,
+    tracked_tickers,
 )
 from copilot.predict.runner import resolve_pending, scorecards_from_store
 from copilot.predict.scoring import momentum_baseline_label
@@ -334,6 +335,12 @@ def test_hud_discover_endpoint_persists_only_untracked_predictions(tmp_path: Pat
     store = CopilotStore(db)
     preds = store.list_predictions(series="discovery")
     assert len(preds) == 5
+
+    # Discovery calls alone never add a ticker to the tracked stocks; Deep Analyze
+    # (a weekly_primary call) is what promotes a discovery name into tracking.
+    assert tracked_tickers(None) == tuple(DEFAULT_WATCHLIST)
+    assert tracked_tickers(store) == tuple(DEFAULT_WATCHLIST)
+
     assert all(
         p.series == "discovery"
         and p.as_of_session == date(2026, 12, 18)
@@ -369,6 +376,10 @@ def test_hud_discover_endpoint_persists_only_untracked_predictions(tmp_path: Pat
     )
     assert "AMD" in discovery_excluded_tickers(store)
     assert set(DEFAULT_WATCHLIST) <= set(discovery_excluded_tickers(store))
+    tracked_after = tracked_tickers(store)
+    assert tracked_after[: len(DEFAULT_WATCHLIST)] == tuple(DEFAULT_WATCHLIST)
+    assert tracked_after[len(DEFAULT_WATCHLIST) :] == ("AMD",)
+    assert len(tracked_after) == len(set(tracked_after))
     resp3 = client.post(
         "/api/discover",
         json={"universe": "custom", "custom": "NVDA, MSFT, AMD, AVGO", "offline": True, "top_n": 5},
@@ -386,6 +397,11 @@ def test_hud_discover_endpoint_persists_only_untracked_predictions(tmp_path: Pat
     assert discovery_cards[0]["n_resolved"] == 0
     assert any(row["Series"] == "discovery" for row in dash["predictions_table"])
     assert dash["primary_brier"] is None  # discovery calls never leak into weekly primary metrics
+    assert "AMD" in dash["tracked_tickers"]
+    amd_card = next(w for w in dash["watchlist"] if w["ticker"] == "AMD")
+    assert amd_card["source"] == "discovery"
+    nvda_card = next(w for w in dash["watchlist"] if w["ticker"] == "NVDA")
+    assert nvda_card["source"] == "watchlist"
     assert dash["llm_budget"]["live_ready"] is False
     budget_resp = client.get("/api/llm_budget")
     assert budget_resp.status_code == 200
