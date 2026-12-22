@@ -12,6 +12,7 @@ queried with ``auto_adjust=True`` so OHLC are split/dividend adjusted.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -138,6 +139,51 @@ class YFinanceProvider:
         if raw is None or raw.empty:
             raise MarketDataError(f"yfinance returned no data for {ticker}")
         return normalize_prices(raw)
+
+    def prefetch(self, tickers: Iterable[str]) -> None:
+        """Warm the on-disk cache for many tickers with one batched download.
+
+        Only missing/stale cache entries are requested. Any failure is swallowed:
+        :meth:`get_prices` still resolves each ticker individually (cache, stale
+        cache, or fixtures), so prefetching is purely a latency optimisation for
+        broad Discovery scans.
+        """
+        if self.offline:
+            return
+        symbols = sorted({str(ticker).strip().upper() for ticker in tickers if str(ticker).strip()})
+        needed = [sym for sym in symbols if not self._fresh(self.cache_path(sym))]
+        if not needed:
+            return
+        try:
+            import yfinance as yf
+
+            raw = yf.download(
+                needed,
+                period=self.period,
+                interval="1d",
+                auto_adjust=True,
+                actions=False,
+                progress=False,
+                group_by="ticker",
+                threads=True,
+            )
+        except Exception:  # noqa: BLE001 — per-ticker fallback handles failures
+            return
+        if raw is None or raw.empty:
+            return
+        multi = isinstance(raw.columns, pd.MultiIndex)
+        for sym in needed:
+            try:
+                frame = raw[sym] if multi else raw
+                normalized = normalize_prices(frame.dropna(how="all"))
+            except (KeyError, MarketDataError, ValueError):
+                continue
+            if normalized.empty:
+                continue
+            try:
+                self._write_cache(sym, normalized)
+            except OSError:
+                continue
 
     def get_prices(self, ticker: str, as_of: date | None = None, refresh: bool = False) -> pd.DataFrame:
         ticker = ticker.upper()

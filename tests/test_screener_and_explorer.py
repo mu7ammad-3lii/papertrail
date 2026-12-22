@@ -8,7 +8,11 @@ from pathlib import Path
 from copilot.agents.explorer import DiscoveryReport, TradeIdea, run_discovery, verify_discovery_report
 from copilot.agents.llm import LLMClient
 from copilot.config import DEFAULT_WATCHLIST
-from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE, screen_universe
+from copilot.engines.screener import (
+    FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE,
+    UNTRACKED_DISCOVERY_UNIVERSE,
+    screen_universe,
+)
 from copilot.ingest.market_data import CSVProvider
 from copilot.schemas.predictions import Direction
 
@@ -39,13 +43,13 @@ def test_run_discovery_stub_passes_grounding_audit() -> None:
     provider = CSVProvider(FIX_PRICES)
     llm = LLMClient(stub=True)
     report, audit, candidates, warnings = run_discovery(
-        UNTRACKED_DISCOVERY_UNIVERSE,
+        FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE,
         market_provider=provider,
         as_of=AS_OF,
         llm=llm,
         top_n=6,
     )
-    assert report.universe_size == len(UNTRACKED_DISCOVERY_UNIVERSE)
+    assert report.universe_size == len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)
     assert report.shortlist_count == 6
     assert len(report.ideas) > 0
     assert audit.passed is True
@@ -84,9 +88,23 @@ def test_run_discovery_excludes_tracked_watchlist_and_extra_tickers() -> None:
     )
     assert empty_report.universe_size == 0 and empty_report.ideas == []
     assert empty_candidates == [] and empty_report.shortlist_count == 0
-    assert empty_audit.passed is False and "No untracked tickers" in empty_report.market_regime_summary
+    # No ideas proposed means nothing can be ungrounded: the audit only flags content.
+    assert empty_audit.passed is True and empty_audit.unknown_tickers == []
+    assert "No untracked tickers" in empty_report.market_regime_summary
     assert any("excluded already-tracked" in w for w in empty_warnings)
     assert llm.calls == []
+
+
+def test_default_discovery_universe_stays_available_after_fixture_names_are_tracked() -> None:
+    # The 12 fixture names all have weekly calls in the live DB today; the default
+    # live universe must still hold a broad pool of genuinely untracked US large caps.
+    broad = set(UNTRACKED_DISCOVERY_UNIVERSE)
+    fixture = set(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)
+    assert len(UNTRACKED_DISCOVERY_UNIVERSE) == len(broad) >= 100
+    assert fixture <= broad
+    assert broad.isdisjoint(DEFAULT_WATCHLIST)
+    assert fixture.isdisjoint(DEFAULT_WATCHLIST)
+    assert len(broad - fixture - set(DEFAULT_WATCHLIST)) >= 100
 
 
 def test_verify_discovery_report_flags_ungrounded_ticker_and_metric() -> None:

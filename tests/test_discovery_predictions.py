@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from copilot.agents.explorer import DiscoveryReport, TradeIdea, run_discovery, verify_discovery_report
 from copilot.agents.llm import LLMClient
 from copilot.config import DEFAULT_WATCHLIST, Settings
-from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE, screen_universe
+from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, screen_universe
 from copilot.ingest.market_data import CSVProvider
 from copilot.predict.contract import (
     DISCOVERY_SERIES,
@@ -96,7 +96,7 @@ def test_prediction_from_discovery_idea_freezes_5d_contract() -> None:
 def test_persist_discovery_scan_queues_audited_ideas_and_is_idempotent(tmp_path: Path) -> None:
     store = CopilotStore(tmp_path / "discovery.sqlite")
     report, audit, candidates, _ = run_discovery(
-        UNTRACKED_DISCOVERY_UNIVERSE,
+        FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE,
         market_provider=PRICES,
         as_of=AS_OF,
         llm=LLMClient(stub=True),
@@ -176,7 +176,7 @@ def test_discovery_predictions_resolve_in_5_sessions_and_score_against_momentum(
 ) -> None:
     store = CopilotStore(tmp_path / "discovery_score.sqlite")
     report, audit, candidates, _ = run_discovery(
-        UNTRACKED_DISCOVERY_UNIVERSE,
+        FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE,
         market_provider=PRICES,
         as_of=AS_OF,
         llm=LLMClient(stub=True),
@@ -327,8 +327,8 @@ def test_hud_discover_endpoint_persists_only_untracked_predictions(tmp_path: Pat
     assert len(payload["history"]) == 5
     idea_tickers = {idea["ticker"] for idea in payload["report"]["ideas"]}
     candidate_tickers = {c["ticker"] for c in payload["candidates"]}
-    assert idea_tickers <= set(UNTRACKED_DISCOVERY_UNIVERSE)
-    assert candidate_tickers <= set(UNTRACKED_DISCOVERY_UNIVERSE)
+    assert idea_tickers <= set(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)
+    assert candidate_tickers <= set(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)
     assert idea_tickers.isdisjoint(DEFAULT_WATCHLIST) and candidate_tickers.isdisjoint(DEFAULT_WATCHLIST)
 
     store = CopilotStore(db)

@@ -31,7 +31,7 @@ import streamlit as st
 from copilot.agents.explorer import run_discovery
 from copilot.agents.llm import LLMClient, llm_budget_status
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
-from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
+from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.ingest.peer_comps import PEER_TICKERS, load_operating_peer_rows
@@ -1087,7 +1087,9 @@ def render_discovery_tab(db_path: str, settings) -> None:
     st.caption(
         "Stage 1 screens a universe deterministically (EMA trend, RSI, MACD, ATR stops, 8-K catalysts). "
         "Stage 2 asks the cheap-tier LLM to propose grounded trade setups verified against the shortlist. "
-        "Watchlist names (and any ticker with a weekly call) are excluded so Discovery surfaces only new ideas."
+        "Watchlist names (and any ticker with a weekly call) are excluded so Discovery surfaces only new ideas. "
+        f"Live scans use {len(UNTRACKED_DISCOVERY_UNIVERSE)} pre-registered US large caps; "
+        f"offline scans use the {len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)} fixture-backed names."
     )
 
     has_key = settings.has_llm_key
@@ -1097,7 +1099,7 @@ def render_discovery_tab(db_path: str, settings) -> None:
     universe_choice = ctrl_cols[0].selectbox(
         "Universe",
         options=[
-            "Untracked US leaders (12 names)",
+            "Untracked US leaders (pre-registered)",
             "Custom tickers",
         ],
         key="disc_universe",
@@ -1119,7 +1121,9 @@ def render_discovery_tab(db_path: str, settings) -> None:
         )
 
     if universe_choice.startswith("Untracked"):
-        tickers: list[str] = list(UNTRACKED_DISCOVERY_UNIVERSE)
+        tickers: list[str] = list(
+            FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE if offline_scan else UNTRACKED_DISCOVERY_UNIVERSE
+        )
     else:
         tickers = [t.strip().upper() for t in custom_raw.split(",") if t.strip()]
 
@@ -1202,7 +1206,10 @@ def render_discovery_tab(db_path: str, settings) -> None:
     k_cols[0].metric("Universe scanned", report.universe_size)
     k_cols[1].metric("Shortlisted", report.shortlist_count)
     k_cols[2].metric("Trade setups", len(report.ideas))
-    k_cols[3].metric("Grounding audit", "PASS" if audit.passed else "FLAGGED")
+    audit_label = (
+        "PASS" if audit.passed and report.ideas else ("N/A" if audit.passed else "FLAGGED")
+    )
+    k_cols[3].metric("Grounding audit", audit_label)
 
     if report.market_regime_summary:
         st.markdown(

@@ -19,10 +19,10 @@ from copilot.engines.risk import compute_risk
 from copilot.engines.technicals import compute_technicals
 from copilot.schemas.agents import NewsItem
 
-#: US large-cap names NOT on the tracked watchlist, used by Discovery scans.
-#: Discovery is for new ideas only: tracked names (and any ticker with a weekly call)
-#: are excluded automatically so exploratory calls never duplicate the watchlist log.
-UNTRACKED_DISCOVERY_UNIVERSE: tuple[str, ...] = (
+#: Fixture-backed untracked leaders: the original 12-name Discovery universe.
+#: Their price fixtures ship in ``data/fixtures/prices`` so offline replay works
+#: without network access. All 12 are also part of the broad universe below.
+FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE: tuple[str, ...] = (
     "AMD",
     "AVGO",
     "META",
@@ -35,6 +35,40 @@ UNTRACKED_DISCOVERY_UNIVERSE: tuple[str, ...] = (
     "UNH",
     "GS",
     "V",
+)
+
+#: Pre-registered default Discovery universe for live scans: liquid US large caps
+#: outside the tracked watchlist. Discovery is for new ideas only: tracked names
+#: (and any ticker that already has a weekly call) are excluded automatically, so
+#: the universe must be broad enough to keep surfacing fresh names after earlier
+#: discoveries are sent to full weekly analysis. Offline scans use the fixture
+#: subset (12 names) instead of fetching all of these tickers.
+UNTRACKED_DISCOVERY_UNIVERSE: tuple[str, ...] = (
+    # Technology & communication
+    "AMD", "AVGO", "META", "TSLA", "NFLX", "CRM", "ORCL", "ADBE", "CSCO", "IBM", "INTC",
+    "QCOM", "TXN", "AMAT", "MU", "NOW", "INTU", "LRCX", "KLAC", "ADI", "ANET", "PANW",
+    "UBER", "DIS", "CMCSA", "T", "VZ", "TMUS", "ABNB",
+    # Consumer
+    "COST", "HD", "LOW", "MCD", "SBUX", "NKE", "TGT", "BKNG", "TJX", "PEP", "KO", "PG",
+    "PM", "MO", "MDLZ", "CL", "KMB", "KR", "SYY", "ORLY", "MAR", "LULU",
+    # Financials
+    "BAC", "WFC", "C", "GS", "MS", "BLK", "SCHW", "AXP", "V", "MA", "PYPL", "SPGI", "CB",
+    "PGR", "MET", "PRU", "USB", "PNC", "COF", "ICE", "CME", "AIG", "AON", "TRV", "BRK-B",
+    "FISV",
+    # Health care
+    "UNH", "LLY", "ABBV", "MRK", "PFE", "TMO", "ABT", "DHR", "AMGN", "GILD", "CVS", "MDT",
+    "BMY", "VRTX", "REGN", "ZTS", "SYK", "BSX", "ISRG", "ELV", "HCA", "MCK",
+    # Energy
+    "CVX", "COP", "SLB", "EOG", "OXY", "PSX", "MPC", "VLO", "KMI", "WMB",
+    # Industrials
+    "UNP", "UPS", "HON", "GE", "RTX", "LMT", "BA", "DE", "MMM", "ADP", "ETN", "FDX", "NOC",
+    "GD", "WM", "EMR", "ITW", "CARR", "URI", "GEV",
+    # Utilities
+    "NEE", "DUK", "SO", "AEP", "SRE", "EXC",
+    # Materials
+    "LIN", "SHW", "APD", "FCX", "NEM", "NUE", "ECL",
+    # Real estate
+    "PLD", "AMT", "CCI", "EQIX", "SPG", "O", "PSA", "DLR", "WELL",
 )
 
 #: Full extended US large-cap universe (watchlist + untracked leaders). Kept for
@@ -227,6 +261,12 @@ def screen_universe(
 ) -> tuple[list[ScreenerCandidate], list[str]]:
     """Screen a universe of tickers deterministically and return ``(top_candidates, warnings)``."""
     warnings: list[str] = []
+    prefetch = getattr(market_provider, "prefetch", None)
+    if callable(prefetch):
+        try:
+            prefetch([*tickers, benchmark_ticker])
+        except Exception:  # noqa: BLE001 — warm-up only; per-ticker fetch still runs below
+            pass
     benchmark_prices: pd.DataFrame | None = None
     try:
         benchmark_prices = market_provider.get_prices(benchmark_ticker, as_of=as_of)
@@ -271,6 +311,7 @@ def screen_universe(
 
 __all__ = [
     "EXTENDED_DISCOVERY_UNIVERSE",
+    "FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE",
     "UNTRACKED_DISCOVERY_UNIVERSE",
     "ScreenerCandidate",
     "screen_ticker",

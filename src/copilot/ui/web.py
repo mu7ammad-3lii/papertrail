@@ -27,7 +27,7 @@ from starlette.routing import Route
 from copilot.agents.explorer import run_discovery
 from copilot.agents.llm import LLMClient, llm_budget_status
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
-from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
+from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.predict.contract import DISCOVERY_SERIES, PRIMARY_SERIES
@@ -280,6 +280,10 @@ def _build_dashboard_payload(
             "max_position_pct": settings.max_position_pct,
         },
         "llm_budget": budget,
+        "discovery_universe": {
+            "live": len(UNTRACKED_DISCOVERY_UNIVERSE),
+            "fixture": len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE),
+        },
         "watchlist": watchlist_items,
         "latest_prediction": pred_dict,
         "latest_run": _serialize_run(latest_run_obj) if latest_run_obj else None,
@@ -423,8 +427,13 @@ def _discover_response(body: dict[str, Any], settings: Settings) -> JSONResponse
 
     # Discovery never scans the tracked watchlist: legacy "watchlist" callers fall back
     # to the untracked leaders, and any weekly-tracked tickers are filtered out below.
+    # Offline scans use the 12 fixture-backed names; live scans use the broad
+    # pre-registered universe so Discovery keeps finding new names after earlier
+    # ideas have been deep-analyzed into weekly calls.
     if universe == "custom":
         tickers = [t.strip().upper() for t in custom.split(",") if t.strip()]
+    elif offline:
+        tickers = list(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE)
     else:
         tickers = list(UNTRACKED_DISCOVERY_UNIVERSE)
 

@@ -48,7 +48,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 210 tests, no API keys needed (addopts is already -q)
+pytest                         # 211 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -206,7 +206,14 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   from a Discovery scan. Discovery scans only **untracked** names: the fixed
   watchlist and any ticker that already has a `weekly_primary` call are excluded
   before screening (custom lists are filtered too, with a scan-note warning), so
-  Discovery never duplicates names already in the prediction log. Ideas are logged in `discovery_ideas` and, when the
+  Discovery never duplicates names already in the prediction log. Live scans use
+  a pre-registered universe of 151 liquid US large caps outside the watchlist
+  (`UNTRACKED_DISCOVERY_UNIVERSE` in `engines/screener.py`), so Discovery keeps
+  surfacing fresh names even after earlier ideas are deep-analyzed into weekly
+  calls; offline scans replay the 12 fixture-backed names
+  (`FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE`). If every name in the selected
+  universe is already tracked the scan reports 0 scanned and proposes nothing
+  (an empty report is not a grounding failure). Ideas are logged in `discovery_ideas` and, when the
   deterministic grounding audit passes and price history exists, queued as
   deterministic `pred-<TICKER>-discovery-<entry-session>` predictions with
   `series="discovery"`, the idea's bias/conviction and a frozen 5-day deadband.
@@ -326,8 +333,9 @@ event batch from the fixtures, resolves closed horizons, and populates the
 scorecard — idempotently and without network access.
 
 The HUD web app (`python -m copilot.ui.web --port 8502`) adds a Discovery tab
-(offline stub or live LLM scan over untracked US leaders or custom tickers;
-watchlist/weekly-tracked names are excluded automatically; deterministic
+(offline stub over 12 fixture-backed names, or live LLM scan over the
+151-name pre-registered US large-cap universe / custom tickers; watchlist and
+weekly-tracked names are excluded automatically; deterministic
 screener shortlist → grounded trade ideas) and a
 Track Record tab showing all five scorecards. Scanning persists ideas to
 `discovery_ideas` and queues audited ideas as `series="discovery"` predictions;

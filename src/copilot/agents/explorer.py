@@ -76,7 +76,11 @@ def verify_discovery_report(
     report: DiscoveryReport,
     candidates: list[ScreenerCandidate],
 ) -> DiscoveryAudit:
-    """Verify every proposed ticker and cited metric exists in the deterministic shortlist."""
+    """Verify every proposed ticker and cited metric exists in the deterministic shortlist.
+
+    An empty report (no ideas proposed) is not a grounding failure: the audit only
+    flags ungrounded content. Callers surface "no candidates / no ideas" separately.
+    """
     by_ticker = {c.ticker.upper(): c for c in candidates}
     unknown_tickers: list[str] = []
     invalid_citations: list[str] = []
@@ -92,7 +96,7 @@ def verify_discovery_report(
                 invalid_citations.append(f"{tkr}:{cid}")
 
     return DiscoveryAudit(
-        passed=not unknown_tickers and not invalid_citations and len(report.ideas) > 0,
+        passed=not unknown_tickers and not invalid_citations,
         unknown_tickers=unknown_tickers,
         invalid_citations=invalid_citations,
     )

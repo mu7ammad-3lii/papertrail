@@ -598,7 +598,8 @@ const state = {
   data: null,
   discovery: null,
   discHistory: [],
-  discConfig: { universe: "extended", custom: "AMD, AVGO, META, TSLA", offline: true },
+  discConfig: { universe: "extended", custom: "UBER, ADBE, CVX, BAC", offline: true },
+  discSaved: false,
   deepScan: {},
   dcf: { growth: 0.08, discount: 0.10, terminal: 0.02 },
   dcfResult: null,
@@ -1096,6 +1097,10 @@ async function runDeepAnalyze(sym) {
 function renderDiscovery() {
   const res = state.discovery;
   const cfg = state.discConfig;
+  const discSizes = state.data?.discovery_universe || {};
+  const discLive = discSizes.live ?? 151;
+  const discFixture = discSizes.fixture ?? 12;
+  const discCount = cfg.offline ? discFixture : discLive;
   const byTicker = {};
   if (res && res.candidates) {
     res.candidates.forEach((c) => { byTicker[c.ticker] = c; });
@@ -1125,23 +1130,23 @@ function renderDiscovery() {
     <div class="hud-card subcard" style="margin-bottom:12px;">
       <div class="filter-bar" style="margin:0;align-items:center;">
         <select id="discUniverse">
-          <option value="extended" ${cfg.universe!=="custom"?"selected":""}>Untracked US Leaders (12 names)</option>
+          <option value="extended" ${cfg.universe!=="custom"?"selected":""}>Untracked US Leaders (${discCount} names)</option>
           <option value="custom" ${cfg.universe==="custom"?"selected":""}>Custom Tickers</option>
         </select>
-        <input id="discCustom" placeholder="AMD, AVGO, META, TSLA" value="${esc(cfg.custom)}" class="${cfg.universe==="custom"?"":"hidden"}" style="width:220px;" />
+        <input id="discCustom" placeholder="UBER, ADBE, CVX, BAC" value="${esc(cfg.custom)}" class="${cfg.universe==="custom"?"":"hidden"}" style="width:220px;" />
         <label class="mono" style="font-size:11px;display:flex;align-items:center;gap:5px;">
           <input type="checkbox" id="discOffline" ${cfg.offline?"checked":""} /> Offline stub
         </label>
         <button class="theme-btn" id="discRunBtn" style="border-color:var(--accent);color:var(--accent);">SCAN UNIVERSE</button>
       </div>
-      <div class="hc-sub" style="margin-top:8px;">Tracked watchlist names (NVDA, MSFT, AAPL, GOOGL, AMZN, JPM, XOM, JNJ, WMT, CAT) and any ticker that already has a weekly call are excluded automatically — Discovery only surfaces new ideas.</div>
+      <div class="hc-sub" style="margin-top:8px;">Tracked watchlist names (NVDA, MSFT, AAPL, GOOGL, AMZN, JPM, XOM, JNJ, WMT, CAT) and any ticker that already has a weekly call are excluded automatically — Discovery only surfaces new ideas. Scanning uses ${cfg.offline ? `${discFixture} fixture-backed names (offline stub)` : `${discLive} pre-registered US large caps (live)`}; the offline fixtures are a subset of the live universe. If every name in the selected universe is already tracked, Discovery reports 0 scanned instead of reusing tracked names.</div>
     </div>
     ${res ? `
       <div class="kpi-grid-4">
         <div class="hud-card kpi-box"><div class="k-label">Universe Scanned</div><div class="k-val">${res.report.universe_size}</div></div>
         <div class="hud-card kpi-box"><div class="k-label">Shortlisted</div><div class="k-val">${res.report.shortlist_count}</div></div>
         <div class="hud-card kpi-box"><div class="k-label">Trade Setups</div><div class="k-val">${res.report.ideas.length}</div></div>
-        <div class="hud-card kpi-box"><div class="k-label">Grounding Audit</div><div class="k-val" style="color:${res.audit.passed ? "var(--up)" : "var(--down)"};">${res.audit.passed ? "PASS" : "FLAGGED"}</div></div>
+        <div class="hud-card kpi-box"><div class="k-label">Grounding Audit</div><div class="k-val" style="color:${res.report.ideas.length ? (res.audit.passed ? "var(--up)" : "var(--down)") : "var(--muted)"};">${res.report.ideas.length ? (res.audit.passed ? "PASS" : "FLAGGED") : "N/A"}</div></div>
       </div>
       <div class="forecast-banner ${res.report.ideas[0]?.bias || ""}">
         [${esc(res.report.as_of_date)} · ${res.report.model_meta?.stub ? "OFFLINE STUB" : esc((res.report.model_meta?.model || "LIVE LLM").toUpperCase())}] ${esc(res.report.market_regime_summary)}
@@ -1321,9 +1326,9 @@ function renderMain() {
     const uEl = document.getElementById("discUniverse");
     const cEl = document.getElementById("discCustom");
     const oEl = document.getElementById("discOffline");
-    if (uEl) uEl.onchange = () => { state.discConfig.universe = uEl.value; renderMain(); };
-    if (cEl) cEl.oninput = () => { state.discConfig.custom = cEl.value; };
-    if (oEl) oEl.onchange = () => { state.discConfig.offline = oEl.checked; };
+    if (uEl) uEl.onchange = () => { state.discConfig.universe = uEl.value; state.discSaved = true; renderMain(); };
+    if (cEl) cEl.oninput = () => { state.discConfig.custom = cEl.value; state.discSaved = true; };
+    if (oEl) oEl.onchange = () => { state.discConfig.offline = oEl.checked; state.discSaved = true; renderMain(); };
     const btn = document.getElementById("discRunBtn");
     if (btn) btn.onclick = runDiscoveryScan;
     panel.querySelectorAll(".disc-deep-btn, .disc-view-btn, .disc-retry-btn").forEach((b) => {
@@ -1351,6 +1356,10 @@ async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly) {
   const resp = await fetch(`/api/dashboard?${qs.toString()}`);
   state.data = await resp.json();
   state.aiOnly = state.data.ai_only;
+  if (!state.discSaved && state.data.system) {
+    // Default Discovery to live when an LLM key is configured, else offline stub.
+    state.discConfig.offline = !state.data.system.live_ready;
+  }
   if (state.data.llm_budget) renderBudget(state.data.llm_budget);
   try {
     const hResp = await fetch(`/api/discovery_history?ai_only=${state.aiOnly ? "1" : "0"}`);
@@ -1371,6 +1380,7 @@ async function runDiscoveryScan() {
   const custom = document.getElementById("discCustom").value;
   const offline = document.getElementById("discOffline").checked;
   state.discConfig = { universe, custom, offline };
+  state.discSaved = true;
   saveDiscoveryState();
   toast(`Running ${offline ? "offline" : "live"} discovery scan...`);
   const btn = document.getElementById("discRunBtn");
@@ -1494,6 +1504,7 @@ try {
       const cfg = { ...state.discConfig, ...saved.config };
       if (cfg.universe !== "custom") cfg.universe = "extended"; // migrate legacy "watchlist" scans
       state.discConfig = cfg;
+      state.discSaved = true;
     }
   }
 } catch { /* ignore corrupt session state */ }
