@@ -48,7 +48,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 207 tests, no API keys needed (addopts is already -q)
+pytest                         # 210 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -171,7 +171,13 @@ and rotates across a key pool (`GEMINI_API_KEYS`, least-recently-used so
 parallel workers spread out). HTTP 429s mark that key for cooldown using
 `Retry-After` / `retryDelay` (or the rest of the Pacific day for daily-quota
 errors) and retry on the next key; the Gemini SDK's hidden retries are disabled
-so rotation is deterministic. Usage records `key_index` (never the key) for
+so rotation is deterministic. Pool counters and cooldowns persist to
+`data/llm_key_pool.json` (atomic writes under a file lock; only key
+fingerprints and masked suffixes, never raw keys), so the HUD, Streamlit app,
+CLI batches and scheduled jobs share the same automatic rotation and budget.
+Both UIs show the active key, the next key in rotation and the remaining
+client-tracked RPM/TPM/RPD budget, refreshed every 10 s (the HUD polls
+`/api/llm_budget`). Usage records `key_index` (never the key) for
 diagnostics. LangGraph fans out four cheap-model workers
 (fundamentals, technicals, risk, news) over the `EvidencePacket`, optionally
 runs a bull/bear debate, then a strong-model CIO writes a memo. The
@@ -321,6 +327,12 @@ the next `--mode resolve` run fills their 5-day outcomes automatically. Clicking
 an idea card, a candidate row or a saved-log row starts a deep analysis in place
 without leaving the Discovery tab, so several tickers can be queued and scanned
 in sequence; completed names switch to **VIEW … IN TODAY**.
+
+Both the HUD and Streamlit headers include an **LLM Budget** strip showing the
+active key (masked suffix/key number only), whether automatic rotation is on,
+the next key due, and remaining pool RPM/TPM/RPD budget with per-key chips. It
+reflects all calls from the HUD, Streamlit, CLI and scheduled jobs, and marks
+keys as cooling or exhausted when the provider returns a 429.
 
 ## Layout
 

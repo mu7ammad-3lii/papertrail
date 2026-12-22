@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -29,7 +30,7 @@ TRADING_DAYS_PER_YEAR = 252
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=os.environ.get("COPILOT_ENV_FILE", ".env").strip() or None,
         env_file_encoding="utf-8",
         extra="ignore",
     )

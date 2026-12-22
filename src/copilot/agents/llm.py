@@ -14,6 +14,9 @@ Design rules
   limits (defaults fit the Gemini free tier) and rotates across multiple keys
   (``GEMINI_API_KEYS``). HTTP 429 responses cool that key down (honoring
   ``Retry-After`` and daily quotas) and retry on another key.
+* Pool counters are persisted to ``<data_dir>/llm_key_pool.json`` so rotation
+  and budget tracking are shared by the HUD, Streamlit, CLI batches and
+  scheduled jobs (fingerprints/masked suffixes only; never raw keys).
 * In stub mode (no API key, ``LLM_STUB_MODE=true``, or ``stub=True``) responses
   are produced deterministically from the payload, so the entire graph runs in
   offline tests without any keys or network access.
@@ -37,6 +40,7 @@ from copilot.agents.rate_limit import (
     KeyPool,
     KeyPoolError,
     is_rate_limit_error,
+    pacific_date,
     rate_limit_details,
 )
 from copilot.config import Settings, get_settings
@@ -54,6 +58,113 @@ T = TypeVar("T", bound=BaseModel)
 
 class LLMError(RuntimeError):
     """Raised when the LLM cannot produce a schema-valid response."""
+
+
+def llm_state_path(settings: Settings | None = None) -> Path:
+    """Shared key-pool state file (counters, cooldowns, masked suffixes only)."""
+    settings = settings or get_settings()
+    return settings.data_dir / "llm_key_pool.json"
+
+
+def _usage_log_records(settings: Settings) -> list[tuple[float, int, int]]:
+    """Today's completed live calls from the usage log, for one-time seeding."""
+    log_path = settings.data_dir / "logs" / "llm_calls.jsonl"
+    if not log_path.is_file():
+        return []
+    today = pacific_date(datetime.now(UTC))
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    records: list[tuple[float, int, int]] = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get("stub"):
+            continue
+        raw_created = rec.get("created_at")
+        if not isinstance(raw_created, str):
+            continue
+        try:
+            created = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        if pacific_date(created) != today:
+            continue
+        raw_index = rec.get("key_index")
+        key_index = (
+            raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
+        )
+        raw_tokens = rec.get("prompt_tokens")
+        tokens = (
+            int(raw_tokens)
+            if isinstance(raw_tokens, (int, float)) and not isinstance(raw_tokens, bool)
+            else 0
+        )
+        records.append((created.timestamp(), key_index, tokens))
+    return records
+
+
+def _seed_pool_from_usage_log(pool: KeyPool, settings: Settings) -> None:
+    """Seed a brand-new pool state file so earlier calls today still count."""
+    if pool.state_path is None or pool.state_path.exists():
+        return
+    records = _usage_log_records(settings)
+    if records:
+        pool.bootstrap_from_records(records)
+
+
+def llm_budget_status(settings: Settings | None = None) -> dict[str, Any]:
+    """Current key, per-key status and remaining client-side budget (JSON-ready)."""
+    settings = settings or get_settings()
+    provider = settings.active_llm_provider
+    keys = settings.active_llm_keys
+    model = settings.gemini_model_cheap if provider == "google" else settings.openrouter_model_cheap
+    provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
+    payload: dict[str, Any] = {
+        "provider": provider,
+        "provider_name": provider_name,
+        "model": model,
+        "stub_mode": bool(settings.llm_stub_mode),
+        "live_ready": bool(keys) and not settings.llm_stub_mode,
+        "pool_size": len(keys),
+        "active_key": None,
+        "next_key": None,
+        "keys": [],
+        "totals": {
+            "rpm": {"used": 0, "limit": None, "remaining": None},
+            "tpm": {"used": 0, "limit": None, "remaining": None},
+            "rpd": {"used": 0, "limit": None, "remaining": None},
+        },
+        "shared_state": False,
+        "message": "",
+    }
+    if not keys:
+        payload["message"] = "No API key configured in .env"
+        return payload
+    pool = KeyPool(
+        keys,
+        rpm_limit=settings.llm_rpm_limit,
+        tpm_limit=settings.llm_tpm_limit,
+        rpd_limit=settings.llm_rpd_limit,
+        max_wait_seconds=settings.llm_max_wait_seconds,
+        state_path=llm_state_path(settings),
+        provider=provider,
+    )
+    if not settings.llm_stub_mode:
+        _seed_pool_from_usage_log(pool, settings)
+    payload.update(pool.budget_status())
+    payload["model"] = model
+    payload["provider_name"] = provider_name
+    payload["stub_mode"] = bool(settings.llm_stub_mode)
+    payload["live_ready"] = not settings.llm_stub_mode
+    if settings.llm_stub_mode:
+        payload["message"] = "LLM_STUB_MODE=true (offline stub)"
+    return payload
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -143,7 +254,11 @@ class LLMClient:
                 tpm_limit=self.settings.llm_tpm_limit,
                 rpd_limit=self.settings.llm_rpd_limit,
                 max_wait_seconds=self.settings.llm_max_wait_seconds,
+                state_path=llm_state_path(self.settings),
+                provider=self.settings.active_llm_provider,
             )
+            if not self.stub:
+                _seed_pool_from_usage_log(self._pool, self.settings)
 
     # ------------------------------------------------------------------ #
     def _client_for(self, key_index: int) -> Any:

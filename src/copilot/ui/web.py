@@ -25,7 +25,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from copilot.agents.explorer import run_discovery
-from copilot.agents.llm import LLMClient
+from copilot.agents.llm import LLMClient, llm_budget_status
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
@@ -193,6 +193,7 @@ def _build_dashboard_payload(
     has_key = settings.has_llm_key
     provider_model = settings.gemini_model_cheap if provider == "google" else settings.openrouter_model_cheap
     provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
+    budget = llm_budget_status(settings)
 
     # Watchlist summary strip (with sparklines + latest prediction status).
     watchlist_items: list[dict[str, Any]] = []
@@ -278,6 +279,7 @@ def _build_dashboard_payload(
             "risk_per_trade": settings.risk_per_trade,
             "max_position_pct": settings.max_position_pct,
         },
+        "llm_budget": budget,
         "watchlist": watchlist_items,
         "latest_prediction": pred_dict,
         "latest_run": _serialize_run(latest_run_obj) if latest_run_obj else None,
@@ -335,6 +337,12 @@ async def api_dashboard(request: Request) -> JSONResponse:
         _dashboard_payload_for_request, ticker, ai_only_raw, db_path, settings
     )
     return JSONResponse(payload)
+
+
+async def api_llm_budget(request: Request) -> JSONResponse:
+    settings = get_settings()
+    payload = await run_in_threadpool(llm_budget_status, settings)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 def _dcf_response(body: dict[str, Any], settings: Settings) -> JSONResponse:
@@ -532,6 +540,7 @@ def create_app() -> Starlette:
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/dashboard", api_dashboard, methods=["GET"]),
+        Route("/api/llm_budget", api_llm_budget, methods=["GET"]),
         Route("/api/dcf", api_dcf, methods=["POST"]),
         Route("/api/discover", api_discover, methods=["POST"]),
         Route("/api/discovery_history", api_discovery_history, methods=["GET"]),

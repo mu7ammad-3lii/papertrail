@@ -386,3 +386,7 @@ def test_hud_discover_endpoint_persists_only_untracked_predictions(tmp_path: Pat
     assert discovery_cards[0]["n_resolved"] == 0
     assert any(row["Series"] == "discovery" for row in dash["predictions_table"])
     assert dash["primary_brier"] is None  # discovery calls never leak into weekly primary metrics
+    assert dash["llm_budget"]["live_ready"] is False
+    budget_resp = client.get("/api/llm_budget")
+    assert budget_resp.status_code == 200
+    assert budget_resp.json()["keys"] == []

@@ -153,6 +153,45 @@
     animation: pulse 2s ease-in-out infinite;
   }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* LLM key rotation + budget indicator */
+  .llm-budget {
+    display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap;
+    padding: 8px 14px; margin-bottom: 10px; font-family: var(--mono);
+  }
+  .lb-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .lb-label { font-size: 9.5px; color: var(--muted); letter-spacing: .09em; text-transform: uppercase; }
+  .lb-key {
+    font-size: 11.5px; font-weight: 800; color: var(--accent);
+    background: var(--accent-soft); border: 1px solid var(--border-strong);
+    border-radius: 4px; padding: 3px 7px; white-space: nowrap;
+  }
+  .lb-state {
+    font-size: 9.5px; font-weight: 800; letter-spacing: .06em; padding: 2px 6px;
+    border-radius: 3px; border: 1px solid var(--border); color: var(--muted);
+    background: var(--surface-soft); text-transform: uppercase; white-space: nowrap;
+  }
+  .lb-state.ready { color: var(--up); border-color: var(--up); background: var(--up-soft); }
+  .lb-state.cooling { color: var(--flat); border-color: var(--flat); background: var(--flat-soft); }
+  .lb-state.capped, .lb-state.exhausted { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+  .lb-meters { display: flex; gap: 12px 16px; flex: 1 1 360px; flex-wrap: wrap; }
+  .lb-meter { flex: 1 1 130px; min-width: 120px; }
+  .lb-meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 9.5px; color: var(--muted); letter-spacing: .05em; margin-bottom: 3px; }
+  .lb-meter-head strong { color: var(--text); font-size: 10.5px; }
+  .lb-track { height: 5px; border-radius: 3px; background: var(--surface-soft); border: 1px solid var(--border); overflow: hidden; }
+  .lb-fill { height: 100%; width: 0; background: var(--accent); transition: width .25s ease; }
+  .lb-fill.warn { background: var(--flat); }
+  .lb-fill.crit { background: var(--down); }
+  .lb-keys { display: flex; gap: 6px; flex-wrap: wrap; flex-basis: 100%; }
+  .lb-chip {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 9.5px;
+    padding: 2px 7px; border: 1px solid var(--border); border-radius: 3px;
+    color: var(--muted); background: var(--surface-soft); white-space: nowrap;
+  }
+  .lb-chip.active { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+  .lb-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--up); display: inline-block; }
+  .lb-chip .dot.cooling { background: var(--flat); }
+  .lb-chip .dot.capped, .lb-chip .dot.exhausted { background: var(--down); }
   .theme-btn {
     border: 1px solid var(--border); background: var(--surface-solid);
     color: var(--text); font-family: var(--mono); font-size: 10.5px;
@@ -483,6 +522,31 @@
     </div>
   </header>
 
+  <!-- LLM key rotation + budget indicator -->
+  <section class="llm-budget hud-card" id="llmBudget" aria-live="polite">
+    <div class="lb-identity">
+      <span class="lb-label">LLM Key</span>
+      <span class="lb-key" id="lbActive">—</span>
+      <span class="lb-state" id="lbState">WAITING</span>
+      <span class="lb-label" id="lbNext">AUTO-ROTATE</span>
+    </div>
+    <div class="lb-meters">
+      <div class="lb-meter">
+        <div class="lb-meter-head"><span>RPM · pool</span><strong id="lbRpm">—</strong></div>
+        <div class="lb-track"><div class="lb-fill" id="lbRpmFill"></div></div>
+      </div>
+      <div class="lb-meter">
+        <div class="lb-meter-head"><span>TPM · pool</span><strong id="lbTpm">—</strong></div>
+        <div class="lb-track"><div class="lb-fill" id="lbTpmFill"></div></div>
+      </div>
+      <div class="lb-meter">
+        <div class="lb-meter-head"><span>RPD · pool</span><strong id="lbRpd">—</strong></div>
+        <div class="lb-track"><div class="lb-fill" id="lbRpdFill"></div></div>
+      </div>
+    </div>
+    <div class="lb-keys" id="lbKeys"></div>
+  </section>
+
   <!-- Bracketed Tabs -->
   <nav class="tabs" id="tabBar">
     <button class="tab-btn active" data-tab="today">TODAY</button>
@@ -552,6 +616,89 @@ const fmtMoney = (v) => {
 };
 const fmtPct = (v, d = 1) => (v === null || v === undefined ? "n/a" : `${(v * 100).toFixed(d)}%`);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const fmtTokens = (v) => {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  const a = Number(v);
+  if (a >= 1e6) return `${(a / 1e6).toFixed(2)}M`;
+  if (a >= 1e3) return `${(a / 1e3).toFixed(1)}K`;
+  return `${Math.round(a)}`;
+};
+const fmtInt = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? "—" : Number(v).toLocaleString());
+
+function renderBudget(b) {
+  const activeEl = document.getElementById("lbActive");
+  const stateEl = document.getElementById("lbState");
+  const nextEl = document.getElementById("lbNext");
+  if (!activeEl || !stateEl) return;
+  const keys = Array.isArray(b?.keys) ? b.keys : [];
+  const setMeter = (id, fillId, tot, tokenFmt) => {
+    const outEl = document.getElementById(id);
+    const fill = document.getElementById(fillId);
+    if (!outEl || !fill) return;
+    const used = tot?.used ?? 0;
+    const limit = tot?.limit ?? null;
+    if (limit === null) {
+      outEl.textContent = `${tokenFmt(used)} used · cap off`;
+    } else {
+      const remaining = tot?.remaining ?? Math.max(0, limit - used);
+      outEl.textContent = `${tokenFmt(remaining)} left · ${tokenFmt(used)} / ${tokenFmt(limit)}`;
+    }
+    const pct = limit ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    fill.className = "lb-fill" + (pct >= 90 ? " crit" : pct >= 70 ? " warn" : "");
+  };
+  if (!b || !b.live_ready || !keys.length) {
+    activeEl.textContent = b?.stub_mode ? "OFFLINE STUB" : "NO API KEY";
+    stateEl.textContent = b?.message || "UNAVAILABLE";
+    stateEl.className = "lb-state exhausted";
+    if (nextEl) nextEl.textContent = "AUTO-ROTATE OFF";
+    ["lbRpm", "lbTpm", "lbRpd"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = "—"; });
+    ["lbRpmFill", "lbTpmFill", "lbRpdFill"].forEach((id) => { const el = document.getElementById(id); if (el) el.style.width = "0%"; });
+    const keyBox = document.getElementById("lbKeys");
+    if (keyBox) keyBox.innerHTML = "";
+    return;
+  }
+  const active = b.active_key;
+  const activeRow = active ? keys.find((k) => k.index === active.index) : null;
+  const status = activeRow?.status || active?.status || "ready";
+  activeEl.textContent = active?.label || "—";
+  stateEl.className = "lb-state " + status;
+  stateEl.textContent =
+    status === "cooling" ? `COOLING ${Math.ceil(activeRow?.cooldown_remaining ?? 0)}s` : status.toUpperCase();
+  if (nextEl) {
+    nextEl.textContent = `AUTO-ROTATE · ${keys.length} KEYS · NEXT ${b.next_key?.label || "—"}`;
+  }
+  setMeter("lbRpm", "lbRpmFill", b.totals?.rpm, fmtInt);
+  setMeter("lbTpm", "lbTpmFill", b.totals?.tpm, fmtTokens);
+  setMeter("lbRpd", "lbRpdFill", b.totals?.rpd, fmtInt);
+  const keyBox = document.getElementById("lbKeys");
+  if (!keyBox) return;
+  const remLeft = (remaining, formatter) =>
+    remaining === null || remaining === undefined ? "off" : `${formatter(remaining)} left`;
+  const usedOf = (used, limit, formatter) =>
+    `${formatter(used)}/${limit === null || limit === undefined ? "off" : formatter(limit)}`;
+  keyBox.innerHTML = keys.map((k) => {
+    const kStatus = k.status || "ready";
+    const statusText = kStatus === "cooling" ? `COOLING ${Math.ceil(k.cooldown_remaining ?? 0)}s` : kStatus.toUpperCase();
+    const dotCls = kStatus === "ready" ? "" : kStatus;
+    const title = `Key #${k.number} ${k.mask} · ${k.active ? "active" : "standby"} · `
+      + `RPD ${usedOf(k.rpd_used, k.rpd_limit, fmtInt)} used · `
+      + `RPM ${usedOf(k.rpm_used, k.rpm_limit, fmtInt)} used · `
+      + `TPM ${usedOf(k.tpm_used, k.tpm_limit, fmtTokens)} used · resets 00:00 PT`;
+    const chip = `#${k.number} ${k.mask} · RPD ${remLeft(k.rpd_remaining, fmtInt)} · `
+      + `RPM ${remLeft(k.rpm_remaining, fmtInt)} · TPM ${remLeft(k.tpm_remaining, fmtTokens)} · ${statusText}`;
+    return `<span class="lb-chip${k.active ? " active" : ""}" title="${esc(title)}"><span class="dot ${esc(dotCls)}"></span>${esc(chip)}</span>`;
+  }).join("");
+}
+
+async function refreshBudget() {
+  try {
+    const resp = await fetch("/api/llm_budget", { cache: "no-store" });
+    if (!resp.ok) return;
+    renderBudget(await resp.json());
+  } catch { /* keep last known budget */ }
+}
 
 function toast(msg, ms = 3200) {
   const el = document.createElement("div");
@@ -1200,6 +1347,7 @@ async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly) {
   const resp = await fetch(`/api/dashboard?${qs.toString()}`);
   state.data = await resp.json();
   state.aiOnly = state.data.ai_only;
+  if (state.data.llm_budget) renderBudget(state.data.llm_budget);
   try {
     const hResp = await fetch(`/api/discovery_history?ai_only=${state.aiOnly ? "1" : "0"}`);
     const hData = await hResp.json();
@@ -1346,6 +1494,8 @@ try {
   }
 } catch { /* ignore corrupt session state */ }
 loadDashboard("NVDA", null);
+setInterval(refreshBudget, 10000);
+window.addEventListener("focus", refreshBudget);
 </script>
 </body>
 </html>

@@ -13,6 +13,7 @@ __pycache__/
 
 # Runtime state
 data/logs/
+data/llm_key_pool.json*
 data/*.sqlite
 data/*.sqlite-journal
 data/*.sqlite-wal

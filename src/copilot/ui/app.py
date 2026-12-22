@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from datetime import date
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pandas as pd
 import streamlit as st
 
 from copilot.agents.explorer import run_discovery
-from copilot.agents.llm import LLMClient
-from copilot.config import DEFAULT_WATCHLIST, get_settings
+from copilot.agents.llm import LLMClient, llm_budget_status
+from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
@@ -1335,6 +1337,130 @@ def render_golden_report(data: ui_data.DashboardData, settings) -> None:
         st.caption("No saved golden replay report yet. Run `python -m copilot.eval.golden_runner --cases data/golden_cases.json --out data/reports/golden_eval.json` to include it here.")
 
 
+def _fmt_budget_int(value: Any) -> str:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "—"
+    return f"{int(value):,}"
+
+
+def _fmt_budget_tokens(value: Any) -> str:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "—"
+    amount = float(value)
+    if amount >= 1_000_000:
+        return f"{amount / 1_000_000:.2f}M"
+    if amount >= 1_000:
+        return f"{amount / 1_000:.1f}K"
+    return f"{int(amount)}"
+
+
+def _budget_strip_html(budget: dict[str, Any]) -> str:
+    """Compact Streamlit strip: active key, pool meters and per-key budgets."""
+
+    def _as_dict(value: Any) -> dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    raw_keys = budget.get("keys")
+    keys: list[dict[str, Any]] = (
+        [item for item in raw_keys if isinstance(item, dict)] if isinstance(raw_keys, list) else []
+    )
+    if not budget.get("live_ready") or not keys:
+        title = "OFFLINE STUB" if budget.get("stub_mode") else "NO API KEY"
+        message = html.escape(str(budget.get("message") or "UNAVAILABLE"))
+        return (
+            '<div class="llm-budget-strip"><div class="lb-identity">'
+            '<span class="lb-label">LLM Key</span>'
+            f'<span class="lb-key">{title}</span>'
+            f'<span class="lb-state exhausted">{message}</span>'
+            '<span class="lb-label">AUTO-ROTATE OFF</span></div></div>'
+        )
+
+    active = _as_dict(budget.get("active_key"))
+    next_key = _as_dict(budget.get("next_key"))
+    active_row = next((k for k in keys if k.get("index") == active.get("index")), None)
+    active_info: dict[str, Any] = active_row if active_row is not None else active
+    status = str(active_info.get("status") or "ready")
+    if status == "cooling":
+        seconds = math.ceil(float(active_info.get("cooldown_remaining") or 0.0))
+        status_text = f"COOLING {seconds}s"
+    else:
+        status_text = status.upper()
+
+    def meter(title: str, total: dict[str, Any], formatter: Any) -> str:
+        used = total.get("used") or 0
+        limit = total.get("limit")
+        if limit is None:
+            text = f"{formatter(used)} used · cap off"
+        else:
+            remaining = total.get("remaining")
+            if remaining is None:
+                remaining = max(0, limit - used)
+            text = f"{formatter(remaining)} left · {formatter(used)} / {formatter(limit)}"
+        pct = 0.0 if not limit else max(0.0, min(100.0, float(used) / float(limit) * 100.0))
+        fill_cls = "lb-fill crit" if pct >= 90 else ("lb-fill warn" if pct >= 70 else "lb-fill")
+        return (
+            f'<div class="lb-meter"><div class="lb-meter-head"><span>{title}</span>'
+            f'<strong>{text}</strong></div><div class="lb-track">'
+            f'<div class="{fill_cls}" style="width:{pct:.1f}%"></div></div></div>'
+        )
+
+    def remaining_text(value: Any, formatter: Any) -> str:
+        return "off" if value is None else f"{formatter(value)} left"
+
+    def used_of(used: Any, limit: Any, formatter: Any) -> str:
+        return f"{formatter(used)}/{'off' if limit is None else formatter(limit)}"
+
+    totals = _as_dict(budget.get("totals"))
+    chips: list[str] = []
+    for key in keys:
+        key_status = str(key.get("status") or "ready")
+        if key_status == "cooling":
+            key_state = f"COOLING {math.ceil(float(key.get('cooldown_remaining') or 0.0))}s"
+        else:
+            key_state = key_status.upper()
+        dot_cls = "" if key_status == "ready" else f" {html.escape(key_status)}"
+        title_text = (
+            f"Key #{key.get('number')} {key.get('mask')} · "
+            f"{'active' if key.get('active') else 'standby'} · "
+            f"RPD {used_of(key.get('rpd_used'), key.get('rpd_limit'), _fmt_budget_int)} used · "
+            f"RPM {used_of(key.get('rpm_used'), key.get('rpm_limit'), _fmt_budget_int)} used · "
+            f"TPM {used_of(key.get('tpm_used'), key.get('tpm_limit'), _fmt_budget_tokens)} used · "
+            "resets 00:00 PT"
+        )
+        chip_text = (
+            f"#{key.get('number')} {key.get('mask')} · "
+            f"RPD {remaining_text(key.get('rpd_remaining'), _fmt_budget_int)} · "
+            f"RPM {remaining_text(key.get('rpm_remaining'), _fmt_budget_int)} · "
+            f"TPM {remaining_text(key.get('tpm_remaining'), _fmt_budget_tokens)} · {key_state}"
+        )
+        chips.append(
+            f'<span class="lb-chip{" active" if key.get("active") else ""}" '
+            f'title="{html.escape(title_text)}"><span class="dot{dot_cls}"></span>'
+            f"{html.escape(chip_text)}</span>"
+        )
+    meters = (
+        meter("RPM · pool", _as_dict(totals.get("rpm")), _fmt_budget_int)
+        + meter("TPM · pool", _as_dict(totals.get("tpm")), _fmt_budget_tokens)
+        + meter("RPD · pool", _as_dict(totals.get("rpd")), _fmt_budget_int)
+    )
+    next_label = next_key.get("label") or "—"
+    return (
+        '<div class="llm-budget-strip"><div class="lb-identity">'
+        '<span class="lb-label">LLM Key</span>'
+        f'<span class="lb-key">{html.escape(str(active.get("label") or "—"))}</span>'
+        f'<span class="lb-state {html.escape(status)}">{html.escape(status_text)}</span>'
+        f'<span class="lb-label">AUTO-ROTATE · {len(keys)} KEYS · '
+        f'NEXT {html.escape(str(next_label))}</span></div>'
+        f'<div class="lb-meters">{meters}</div>'
+        f'<div class="lb-keys">{"".join(chips)}</div></div>'
+    )
+
+
+@st.fragment(run_every=10)
+def _llm_budget_fragment(settings: Settings) -> None:
+    st.markdown(_budget_strip_html(llm_budget_status(settings)), unsafe_allow_html=True)
+
+
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
@@ -1370,6 +1496,19 @@ def main() -> None:
       [data-baseweb="input"] > div, [data-baseweb="textarea"] > div {background: #FFFFFF; border-color: #CBD5E1;}
       .model-badge {background: #FFFFFF; border-color: #CBD5E1; color: #475569;}
       .model-badge code {color: #0284C7;}
+      .llm-budget-strip {background: #FFFFFF; border-color: #E2E8F0;}
+      .llm-budget-strip .lb-label {color: #64748B;}
+      .llm-budget-strip .lb-key {color: #0284C7; background: #E0F2FE; border-color: #7DD3FC;}
+      .llm-budget-strip .lb-state {color: #64748B; border-color: #CBD5E1;}
+      .llm-budget-strip .lb-state.ready {color: #047857; border-color: #6EE7B7; background: #ECFDF5;}
+      .llm-budget-strip .lb-state.cooling {color: #B45309; border-color: #FCD34D; background: #FFFBEB;}
+      .llm-budget-strip .lb-state.capped, .llm-budget-strip .lb-state.exhausted {color: #BE123C; border-color: #FDA4AF; background: #FFF1F2;}
+      .llm-budget-strip .lb-meter-head {color: #64748B;}
+      .llm-budget-strip .lb-meter-head strong {color: #0F172A;}
+      .llm-budget-strip .lb-track {background: #E2E8F0; border-color: #CBD5E1;}
+      .llm-budget-strip .lb-fill {background: #0284C7;}
+      .llm-budget-strip .lb-chip {color: #475569; background: #F8FAFC; border-color: #CBD5E1;}
+      .llm-budget-strip .lb-chip.active {color: #0F172A; background: #E0F2FE; border-color: #38BDF8;}
       .signal-hero {background: #FFFFFF; border-color: #E2E8F0; box-shadow: 0 4px 16px rgba(15,23,42,.05);}
       .signal-hero__eyebrow, .meter-label {color: #64748B;}
       .signal-hero__headline {color: #0F172A;}
@@ -1468,6 +1607,28 @@ def main() -> None:
       [data-testid="stAlert"] [data-testid="stMarkdownContainer"] p {color: #E0F2FE;}
       .model-badge {padding: 8px 13px; border: 1px solid rgba(34,211,238,.34); border-radius: 9px; background: rgba(34,211,238,.08); color: #7DD3FC; font-size: .68rem; font-weight: 600; line-height: 1.45; text-transform: uppercase; letter-spacing: .06em;}
       .model-badge code {color: #F0F9FF; background: transparent; padding: 0; font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; text-transform: none; letter-spacing: 0;}
+      .llm-budget-strip {display: flex; align-items: center; gap: .45rem .95rem; flex-wrap: wrap; padding: .55rem .85rem; margin: 0 0 .9rem; border-radius: 10px; background: rgba(8,18,36,.85); border: 1px solid rgba(34,211,238,.2); font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: .68rem; color: #94A3B8;}
+      .llm-budget-strip .lb-identity {display: flex; align-items: center; gap: .4rem; flex-wrap: wrap;}
+      .llm-budget-strip .lb-label {font-size: .6rem; letter-spacing: .09em; text-transform: uppercase; color: #7DD3FC;}
+      .llm-budget-strip .lb-key {font-size: .72rem; font-weight: 700; color: #22D3EE; background: rgba(34,211,238,.1); border: 1px solid rgba(34,211,238,.34); border-radius: 5px; padding: .16rem .42rem; white-space: nowrap;}
+      .llm-budget-strip .lb-state {font-size: .6rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: .12rem .38rem; border-radius: 4px; border: 1px solid rgba(148,163,184,.3); color: #94A3B8; white-space: nowrap;}
+      .llm-budget-strip .lb-state.ready {color: #34D399; border-color: rgba(52,211,153,.5); background: rgba(52,211,153,.1);}
+      .llm-budget-strip .lb-state.cooling {color: #FBBF24; border-color: rgba(251,191,36,.5); background: rgba(251,191,36,.1);}
+      .llm-budget-strip .lb-state.capped, .llm-budget-strip .lb-state.exhausted {color: #FB7185; border-color: rgba(251,113,133,.5); background: rgba(251,113,133,.1);}
+      .llm-budget-strip .lb-meters {display: flex; gap: .45rem .95rem; flex: 1 1 320px; flex-wrap: wrap;}
+      .llm-budget-strip .lb-meter {flex: 1 1 120px; min-width: 110px;}
+      .llm-budget-strip .lb-meter-head {display: flex; justify-content: space-between; gap: .4rem; font-size: .6rem; color: #7DD3FC; margin-bottom: .2rem;}
+      .llm-budget-strip .lb-meter-head strong {color: #F0F9FF; font-size: .66rem;}
+      .llm-budget-strip .lb-track {height: 4px; border-radius: 3px; background: rgba(15,23,42,.9); border: 1px solid rgba(148,163,184,.2); overflow: hidden;}
+      .llm-budget-strip .lb-fill {height: 100%; background: #22D3EE;}
+      .llm-budget-strip .lb-fill.warn {background: #FBBF24;}
+      .llm-budget-strip .lb-fill.crit {background: #FB7185;}
+      .llm-budget-strip .lb-keys {display: flex; gap: .35rem; flex-wrap: wrap; flex-basis: 100%;}
+      .llm-budget-strip .lb-chip {display: inline-flex; align-items: center; gap: .3rem; font-size: .6rem; padding: .1rem .4rem; border: 1px solid rgba(148,163,184,.22); border-radius: 4px; color: #94A3B8; background: rgba(15,23,42,.9); white-space: nowrap;}
+      .llm-budget-strip .lb-chip.active {color: #E0F2FE; border-color: rgba(34,211,238,.5); background: rgba(34,211,238,.1);}
+      .llm-budget-strip .lb-chip .dot {width: 5px; height: 5px; border-radius: 50%; background: #34D399; display: inline-block;}
+      .llm-budget-strip .lb-chip .dot.cooling {background: #FBBF24;}
+      .llm-budget-strip .lb-chip .dot.capped, .llm-budget-strip .lb-chip .dot.exhausted {background: #FB7185;}
       .signal-hero {margin: .4rem 0 1rem; padding: 1.2rem 1.35rem; border-radius: 12px; background: linear-gradient(135deg, rgba(8,18,36,.96) 0%, rgba(12,26,52,.94) 100%); border: 1px solid rgba(34,211,238,.25); border-left: 4px solid #F59E0B;}
       .signal-hero--up {border-left-color: #10B981;}
       .signal-hero--down {border-left-color: #F43F5E;}
@@ -1520,6 +1681,7 @@ def main() -> None:
         f'{model_badge}</div>',
         unsafe_allow_html=True,
     )
+    _llm_budget_fragment(settings)
 
     with st.sidebar:
         st.header("Watchlist")

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from copilot.agents.llm import LLMClient, LLMError
+from copilot.agents.llm import LLMClient, LLMError, llm_budget_status
 from copilot.agents.rate_limit import (
     KeyPool,
     KeyPoolError,
@@ -336,3 +336,115 @@ def test_all_keys_exhausted_raises_clear_llm_error(tmp_path: Path) -> None:
     client._pool.mark_daily_exhausted(1)  # type: ignore[union-attr]
     with pytest.raises(LLMError, match="daily request limit"):
         client.complete_json(system_prompt="s", payload={"worker": "fundamental"}, schema=WorkerAnalysis)
+
+
+# --------------------------------------------------------------------------- #
+# Shared persistent pool + budget status for the UI indicators
+# --------------------------------------------------------------------------- #
+def test_shared_key_pool_persists_and_rotates_across_instances(tmp_path: Path) -> None:
+    clock = FakeClock()
+    state_path = tmp_path / "llm_key_pool.json"
+    keys = ["pool-secret-alpha-1111", "pool-secret-beta-2222"]
+    kwargs: dict[str, Any] = {
+        "rpm_limit": 10,
+        "tpm_limit": 10_000,
+        "rpd_limit": 50,
+        "state_path": state_path,
+    }
+    pool_a = _pool(keys, clock, **kwargs)
+    assert pool_a.acquire(10) == 0
+    clock.advance(1)
+    assert pool_a.acquire(10) == 1
+
+    # A fresh instance (another process/request) reloads the shared state and
+    # picks the least-recently-used key automatically.
+    clock.advance(1)
+    pool_b = _pool(keys, clock, **kwargs)
+    assert pool_b.acquire(10) == 0
+    snap = pool_b.snapshot()
+    assert [s["day_requests"] for s in snap] == [2, 1]
+    assert [s["tpm_used"] for s in snap] == [20, 10]
+
+    persisted = state_path.read_text(encoding="utf-8")
+    assert "pool-secret-alpha-1111" not in persisted
+    assert "pool-secret-beta-2222" not in persisted
+    payload = json.loads(persisted)
+    assert [entry["mask"] for entry in payload["keys"]] == ["…1111", "…2222"]
+    assert all(len(entry["fingerprint"]) == 16 for entry in payload["keys"])
+    assert payload["active_index"] == 0
+
+
+def test_llm_clients_share_pool_and_budget_status_reports_remaining(tmp_path: Path) -> None:
+    settings = _settings(
+        tmp_path,
+        gemini_api_key="super-secret-primary-1111",
+        gemini_api_keys="super-secret-secondary-2222",
+        llm_rpm_limit=3,
+        llm_tpm_limit=1_000,
+        llm_rpd_limit=10,
+    )
+    log_path = tmp_path / "logs" / "llm_calls.jsonl"
+    client_a = LLMClient(settings, stub=False, usage_log_path=log_path)
+    client_b = LLMClient(settings, stub=False, usage_log_path=log_path)
+    client_a._client = FakeClient([_response(_valid_worker_json(), prompt_tokens=100)])
+    client_b._client = FakeClient([_response(_valid_worker_json(), prompt_tokens=120)])
+
+    def _call(client: LLMClient) -> int | None:
+        res = client.complete_json(
+            system_prompt="s", payload={"worker": "fundamental"}, schema=WorkerAnalysis
+        )
+        return res.meta.key_index
+
+    # First use of each key goes to key 0 then key 1; the third returns to LRU key 0.
+    assert [_call(client_a), _call(client_b), _call(client_a)] == [0, 1, 0]
+
+    status = llm_budget_status(settings)
+    assert status["live_ready"] is True and status["pool_size"] == 2
+    assert status["active_key"]["label"] == "KEY 1/2 · …1111"
+    assert status["next_key"]["index"] == 1
+    assert [k["rpd_used"] for k in status["keys"]] == [2, 1]
+    assert [k["tpm_used"] for k in status["keys"]] == [200, 120]
+    assert [k["status"] for k in status["keys"]] == ["ready", "ready"]
+    assert status["totals"]["rpd"] == {"used": 3, "limit": 20, "remaining": 17}
+    assert status["totals"]["rpm"] == {"used": 3, "limit": 6, "remaining": 3}
+    assert status["totals"]["tpm"] == {"used": 320, "limit": 2_000, "remaining": 1_680}
+
+    dump = json.dumps(status)
+    assert "super-secret" not in dump
+    persisted = (tmp_path / "llm_key_pool.json").read_text(encoding="utf-8")
+    assert "super-secret" not in persisted
+
+
+def test_budget_status_seeds_once_from_today_usage_log(tmp_path: Path) -> None:
+    settings = _settings(
+        tmp_path,
+        gemini_api_key="seed-secret-key-aaaa",
+        gemini_api_keys="seed-secret-key-bbbb",
+        llm_rpm_limit=2,
+        llm_tpm_limit=1_000,
+        llm_rpd_limit=7,
+    )
+    log_path = tmp_path / "logs" / "llm_calls.jsonl"
+    log_path.parent.mkdir(parents=True)
+    # Legacy records have no key_index and are attributed to the primary key.
+    record = {
+        "created_at": datetime.now(UTC).isoformat(),
+        "stub": False,
+        "prompt_tokens": 50,
+        "key_index": None,
+    }
+    log_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    status = llm_budget_status(settings)
+    assert status["keys"][0]["mask"] == "…aaaa"
+    assert status["keys"][0]["rpd_used"] == 1
+    assert status["keys"][0]["rpm_used"] == 1
+    assert status["keys"][0]["tpm_used"] == 50
+    assert status["keys"][1]["rpd_used"] == 0
+    assert (tmp_path / "llm_key_pool.json").is_file()
+    assert "seed-secret-key" not in json.dumps(status)
+
+    # Subsequent reads load the state file instead of double-counting the log.
+    again = llm_budget_status(settings)
+    assert again["keys"][0]["rpd_used"] == 1
+    assert again["keys"][1]["rpd_used"] == 0
