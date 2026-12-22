@@ -679,6 +679,40 @@ function renderWatchlist() {
   });
 }
 
+function memoryCard(mem) {
+  if (!mem) return "";
+  const s = mem.series_stats || {};
+  const ts = mem.ticker_stats || {};
+  const pct = (v) => (v === null || v === undefined ? "n/a" : Math.round(v * 100) + "%");
+  const statusLabel = String(mem.status || "insufficient").toUpperCase();
+  const modes = ts.failure_mode_counts || {};
+  const modeKeys = Object.keys(modes);
+  const modeText = modeKeys.length
+    ? modeKeys.map((k) => `${k.replace(/_/g, " ")} ×${modes[k]}`).join(" · ")
+    : "no failures recorded";
+  const cases = (mem.recent_cases || []).slice().reverse().map((c) => `<tr>
+      <td>${esc(c.session)}</td>
+      <td>${esc(c.ticker)}</td>
+      <td>${esc(c.call)} → ${esc(c.realized)}</td>
+      <td>${c.return_pct >= 0 ? "+" : ""}${Number(c.return_pct).toFixed(2)}%</td>
+      <td>${c.hit ? "HIT" : "MISS"}</td>
+      <td>${esc(String(c.failure_mode || "").replace(/_/g, " "))}</td>
+      <td>${esc((c.blamed_claims || []).join(", ").slice(0, 48))}</td>
+    </tr>`).join("");
+  return `<div class="hud-card subcard" style="margin-top:14px;">
+    <div class="subcard-head">Model Memory · ${esc(mem.ticker || "SERIES")} <span class="accent">//</span> GATE: ${esc(statusLabel)}</div>
+    <div class="kpi-grid-3">
+      <div class="kpi-box"><div class="k-label">Series Hit Rate</div><div class="k-val">${pct(s.hit_rate)}</div></div>
+      <div class="kpi-box"><div class="k-label">Mean Confidence</div><div class="k-val">${pct(s.mean_confidence)}</div></div>
+      <div class="kpi-box"><div class="k-label">Resolved N</div><div class="k-val">${s.n ?? 0}</div></div>
+    </div>
+    <div class="hc-sub" style="margin-top:6px;">${esc(mem.status_note || "")}</div>
+    <div class="hc-sub" style="margin-top:4px;">TICKER: ${ts.n ?? 0} resolved · hit rate ${pct(ts.hit_rate)} · failures: ${esc(modeText)}</div>
+    ${cases ? `<div class="table-wrap" style="margin-top:8px;"><table><thead><tr><th>ENTRY</th><th>TICKER</th><th>CALL → REALISED</th><th>RETURN</th><th>RESULT</th><th>FAILURE MODE</th><th>BLAMED CLAIMS</th></tr></thead><tbody>${cases}</tbody></table></div>` : `<div class="hc-sub" style="margin-top:8px;">No resolved cases for ${esc(mem.ticker || "this slice")} yet.</div>`}
+    <div class="hc-sub" style="margin-top:8px;">MEMORY GUIDANCE: ${esc(mem.guidance || "")}</div>
+  </div>`;
+}
+
 function renderToday() {
   const d = state.data;
   const p = d.latest_prediction;
@@ -756,6 +790,7 @@ function renderToday() {
         ` : `<div class="hc-sub">No research run available for the active filter.</div>`}
       </div>
     </div>
+    ${memoryCard(d.memory)}
   `;
 }
 
@@ -1021,6 +1056,12 @@ function renderTrack() {
           95% CI: <strong>${ciText(c)}</strong> &nbsp;·&nbsp;
           Signed accuracy: <strong>${fmtPct(c.signed_accuracy)}</strong>
         </div>
+        <div class="hc-sub" style="margin-top:6px;">
+          Gate: <strong>${esc(String(c.calibration_status || "insufficient").toUpperCase())}</strong> &nbsp;·&nbsp;
+          Brier skill vs uniform: <strong>${c.brier_skill !== null && c.brier_skill !== undefined ? c.brier_skill.toFixed(3) : "n/a"}</strong> &nbsp;·&nbsp;
+          ECE: <strong>${c.ece !== null && c.ece !== undefined ? c.ece.toFixed(3) : "n/a"}</strong>
+        </div>
+        <div class="hc-sub" style="margin-top:4px;">${esc(c.calibration_status_note || "")}</div>
         <div class="hc-sub" style="margin-top:6px;">${esc(c.note)}</div>
       </div>`).join("")}
     </div>

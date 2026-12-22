@@ -120,6 +120,7 @@ def build_research_graph(
             "ticker": ticker,
             "as_of": as_of.isoformat(),
             "packet": packet.model_dump(mode="json"),
+            "memory": state.get("memory"),
             "memo": None,
             "audit": None,
             "audit_feedback": [],
@@ -221,12 +222,14 @@ def run_research(
     packet: EvidencePacket | dict[str, Any] | None = None,
     graph: Any | None = None,
     progress_callback: Callable[[str], None] | None = None,
+    memory: dict[str, Any] | None = None,
     **graph_kwargs: Any,
 ) -> ResearchResult:
     """Convenience one-shot run of the research graph.
 
     Either pass ``ticker`` (+ optional ``as_of``) to ingest via the configured
-    providers, or pass a pre-built ``packet`` to skip ingestion.
+    providers, or pass a pre-built ``packet`` to skip ingestion. ``memory`` is an optional
+    as-of-safe digest (see :mod:`copilot.predict.memory`) given to the CIO to temper confidence.
     """
     if graph is None:
         graph = build_research_graph(llm or LLMClient(), **graph_kwargs)
@@ -239,6 +242,8 @@ def run_research(
         payload = {"ticker": ticker.upper()}
         if as_of is not None:
             payload["as_of"] = as_of.isoformat()
+    if memory is not None:
+        payload["memory"] = memory
     if progress_callback is None:
         final_state = graph.invoke(payload)
     else:

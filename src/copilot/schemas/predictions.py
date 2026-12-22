@@ -19,6 +19,22 @@ class Direction(StrEnum):
     DOWN = "down"
 
 
+class FailureMode(StrEnum):
+    """Deterministic post-mortem label attached to every resolved outcome.
+
+    ``NONE`` means the call matched the realised label. The other labels explain *how*
+    a call missed, derived only from frozen records (direction, deadband, benchmark
+    return, event trigger) so they are reproducible and auditable.
+    """
+
+    NONE = "none"
+    OVERCONFIDENT_DIRECTION = "overconfident_direction"  # called up/down, realised flat
+    MISSED_MOVE = "missed_move"  # called flat, realised a move beyond the deadband
+    WRONG_DIRECTION = "wrong_direction"  # called up/down, realised the opposite move
+    REGIME_SHIFT = "regime_shift"  # wrong direction while the benchmark made the same move
+    EVENT_SHOCK = "event_shock"  # wrong direction on an event-triggered call
+
+
 PredictionSeries = Literal["weekly_primary", "event", "discovery"]
 
 
@@ -33,6 +49,15 @@ class Prediction(BaseModel):
 
     direction: Direction
     confidence: float = Field(ge=0.0, le=1.0)
+    calibrated_confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Deterministic recalibration of raw confidence from *prior resolved* outcomes only "
+            "(as-of safe). None while the calibration gate has too few resolved calls."
+        ),
+    )
     deadband: float = Field(
         description="Flat threshold for the primary horizon as a return fraction, frozen at prediction time"
     )
@@ -67,6 +92,36 @@ class Outcome(BaseModel):
     deadband: float
     label: Direction
     resolved_at: datetime = Field(default_factory=_utcnow)
+
+
+class OutcomeReview(BaseModel):
+    """Append-only deterministic post-mortem for one resolved ``(prediction, horizon)``.
+
+    Answers "did it work, and if not, how did it fail?" without any LLM: the failure mode
+    is derived from frozen prediction/outcome fields plus the benchmark return over the same
+    window. ``blamed_claims`` lists the cited evidence ids (or trigger news ids) that were
+    on the wrong side of the outcome.
+    """
+
+    prediction_id: str
+    horizon_days: int
+    ticker: str
+    series: str
+    as_of_session: date
+    exit_session: date
+    direction: str
+    confidence: float
+    realized_label: str
+    return_frac: float
+    deadband: float
+    deadband_breach: bool
+    hit: bool
+    failure_mode: str
+    benchmark_return: float | None = None
+    excess_return: float | None = None
+    blamed_claims: list[str] = Field(default_factory=list)
+    note: str = ""
+    reviewed_at: datetime = Field(default_factory=_utcnow)
 
 
 class CalibrationBin(BaseModel):
@@ -109,6 +164,22 @@ class Scorecard(BaseModel):
     ci_high: float | None = None
     n_dates: int = Field(
         default=0, description="Unique prediction dates (bootstrap clusters) among resolved calls"
+    )
+
+    brier_skill: float | None = Field(
+        default=None,
+        description="1 - brier / (2/3): skill over the uniform 3-class forecast; >0 beats uniform",
+    )
+    ece: float | None = Field(
+        default=None, description="Expected calibration error over confidence bins (lower is better)"
+    )
+    calibration_status: str = Field(
+        default="",
+        description="Sample-size gate: insufficient | descriptive | retrieval | provisional | validated",
+    )
+    calibration_status_note: str = ""
+    n_required_for_calibration: int = Field(
+        default=200, description="Resolved calls needed before confidence may be recalibrated"
     )
 
     class_counts: dict[str, int] = Field(default_factory=dict, description="Realised outcome label counts")

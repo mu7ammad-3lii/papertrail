@@ -30,7 +30,9 @@ from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
+from copilot.predict.contract import DISCOVERY_SERIES, PRIMARY_SERIES
 from copilot.predict.discovery import discovery_excluded_tickers, persist_discovery_scan
+from copilot.predict.memory import build_memory_digest
 from copilot.predict.runner import default_providers, run_weekly
 from copilot.storage import CopilotStore, ResearchRunRecord
 from copilot.ui import data as ui_data
@@ -252,6 +254,16 @@ def _build_dashboard_payload(
     latest_run_obj = ui_data.latest_run(data, ticker)
     scores_list = [sc.model_dump(mode="json") for sc in data.scorecards]
     primary_sc = next((sc for sc in data.scorecards if sc.series == "weekly_primary" and sc.horizon_days == 5), None)
+    memory = (
+        build_memory_digest(
+            CopilotStore(chosen_db),
+            ticker=ticker,
+            series=PRIMARY_SERIES,
+            as_of_session=date.today(),
+        )
+        if raw_data.exists
+        else None
+    )
 
     return {
         "ticker": ticker,
@@ -274,6 +286,7 @@ def _build_dashboard_payload(
         "primary_brier": primary_sc.brier if primary_sc else None,
         "predictions_table": predictions_table,
         "scorecards": scores_list,
+        "memory": memory,
         "golden_report": _golden_report(settings),
         "runs": [
             {
@@ -417,6 +430,9 @@ def _discover_response(body: dict[str, Any], settings: Settings) -> JSONResponse
 
     store = CopilotStore(settings.db_path)
     tracked = discovery_excluded_tickers(store)
+    memory = build_memory_digest(
+        store, ticker=None, series=DISCOVERY_SERIES, as_of_session=as_of
+    )
     report, audit, candidates, warnings = run_discovery(
         tickers,
         market_provider=market,
@@ -424,6 +440,7 @@ def _discover_response(body: dict[str, Any], settings: Settings) -> JSONResponse
         llm=llm,
         top_n=top_n,
         exclude_tickers=tracked,
+        memory=memory,
     )
     scan_id = f"scan-{as_of.isoformat()}-{uuid.uuid4().hex[:8]}"
     persisted = persist_discovery_scan(

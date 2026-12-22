@@ -279,6 +279,7 @@ def prediction_from_memo(
     trigger_news_ids: Sequence[str] = (),
     horizon_primary_days: int = HORIZON_PRIMARY_DAYS,
     horizon_secondary_days: int | None = HORIZON_SECONDARY_DAYS,
+    calibrated_confidence: float | None = None,
 ) -> Prediction:
     """Create a Prediction from an **audited** CIO memo and the deterministic packet.
 
@@ -340,6 +341,10 @@ def prediction_from_memo(
         "trigger_news_ids": trigger_ids,
         "prompt_version": prompt_version,
     }
+    # Only included when the calibration gate produced a value, so event ids and payload
+    # hashes are unchanged while the gate is closed (calibrated_confidence is None).
+    if calibrated_confidence is not None:
+        payload["calibrated_confidence"] = calibrated_confidence
     digest = payload_hash(payload)
     if series == PRIMARY_SERIES:
         prediction_id = weekly_prediction_id(ticker, as_of_session)
@@ -356,6 +361,7 @@ def prediction_from_memo(
         series=series,
         direction=direction,
         confidence=confidence,
+        calibrated_confidence=calibrated_confidence,
         deadband=deadband,
         secondary_deadband=secondary_deadband,
         horizon_primary_days=horizon_primary_days,

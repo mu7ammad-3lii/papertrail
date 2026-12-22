@@ -33,6 +33,7 @@ from copilot.agents.explorer import DiscoveryAudit, DiscoveryReport, TradeIdea
 from copilot.agents.llm import PROMPT_VERSION, payload_hash
 from copilot.config import DEFAULT_WATCHLIST, get_settings
 from copilot.engines.screener import ScreenerCandidate
+from copilot.predict.calibration import calibrated_confidence_for
 from copilot.predict.contract import (
     DISCOVERY_SERIES,
     HORIZON_PRIMARY_DAYS,
@@ -73,6 +74,7 @@ def prediction_from_discovery_idea(
     cost_usd: float | None = None,
     scan_id: str | None = None,
     prompt_version: str = DISCOVERY_PROMPT_VERSION,
+    calibrated_confidence: float | None = None,
 ) -> Prediction:
     """Freeze one grounded discovery idea into a 5-day ``series='discovery'`` prediction.
 
@@ -111,6 +113,8 @@ def prediction_from_discovery_idea(
         "model_slug": model_slug,
         "prompt_version": prompt_version,
     }
+    if calibrated_confidence is not None:
+        payload["calibrated_confidence"] = calibrated_confidence
     digest = payload_hash(payload)
     return Prediction(
         prediction_id=discovery_prediction_id(ticker, as_of_session),
@@ -120,6 +124,7 @@ def prediction_from_discovery_idea(
         series=DISCOVERY_SERIES,
         direction=direction,
         confidence=confidence,
+        calibrated_confidence=calibrated_confidence,
         deadband=deadband,
         secondary_deadband=None,
         horizon_primary_days=HORIZON_PRIMARY_DAYS,
@@ -260,6 +265,13 @@ def persist_discovery_scan(
             )
             continue
         try:
+            calibrated = calibrated_confidence_for(
+                store,
+                series=DISCOVERY_SERIES,
+                raw_confidence=float(idea.conviction),
+                as_of_session=session,
+                horizon_days=HORIZON_PRIMARY_DAYS,
+            )
             prediction = prediction_from_discovery_idea(
                 idea,
                 as_of_session=session,
@@ -269,6 +281,7 @@ def persist_discovery_scan(
                 generation_id=generation_id,
                 cost_usd=cost_usd,
                 scan_id=scan_id,
+                calibrated_confidence=calibrated,
             )
         except PredictionContractError as exc:
             prediction_rows.append(

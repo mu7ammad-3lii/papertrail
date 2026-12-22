@@ -27,7 +27,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from copilot.schemas.agents import AgentMemo, AuditResult, EvidencePacket
-from copilot.schemas.predictions import Outcome, Prediction
+from copilot.schemas.predictions import Outcome, OutcomeReview, Prediction
 
 SCHEMA_VERSION = 1
 
@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS predictions (
     series TEXT NOT NULL,
     direction TEXT NOT NULL,
     confidence REAL NOT NULL,
+    calibrated_confidence REAL,
     deadband REAL NOT NULL,
     secondary_deadband REAL,
     horizon_primary_days INTEGER NOT NULL,
@@ -179,6 +180,30 @@ CREATE TABLE IF NOT EXISTS outcomes (
     resolved_at TEXT NOT NULL,
     PRIMARY KEY (prediction_id, horizon_days)
 );
+
+CREATE TABLE IF NOT EXISTS outcome_reviews (
+    prediction_id TEXT NOT NULL,
+    horizon_days INTEGER NOT NULL,
+    ticker TEXT NOT NULL,
+    series TEXT NOT NULL,
+    as_of_session TEXT NOT NULL,
+    exit_session TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    realized_label TEXT NOT NULL,
+    return_frac REAL NOT NULL,
+    deadband REAL NOT NULL,
+    deadband_breach INTEGER NOT NULL,
+    hit INTEGER NOT NULL,
+    failure_mode TEXT NOT NULL,
+    benchmark_return REAL,
+    excess_return REAL,
+    blamed_claims TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL,
+    PRIMARY KEY (prediction_id, horizon_days)
+);
+CREATE INDEX IF NOT EXISTS idx_outcome_reviews_ticker ON outcome_reviews(ticker, as_of_session);
 
 CREATE TABLE IF NOT EXISTS research_runs (
     run_id TEXT PRIMARY KEY,
@@ -287,6 +312,9 @@ class CopilotStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_DDL)
+            pred_columns = {row["name"] for row in conn.execute("PRAGMA table_info(predictions)")}
+            if "calibrated_confidence" not in pred_columns:
+                conn.execute("ALTER TABLE predictions ADD COLUMN calibrated_confidence REAL")
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(valuation_scenarios)")}
             for column in (
                 "tax_rate", "risk_free_rate", "equity_risk_premium", "pre_tax_cost_of_debt",
@@ -306,10 +334,11 @@ class CopilotStore:
                     """
                     INSERT INTO predictions (
                         prediction_id, ticker, as_of_utc, as_of_session, series, direction,
-                        confidence, deadband, secondary_deadband, horizon_primary_days,
-                        horizon_secondary_days, trigger_news_ids, rationale, evidence_ids,
-                        payload_hash, prompt_version, model_slug, generation_id, cost_usd, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        confidence, calibrated_confidence, deadband, secondary_deadband,
+                        horizon_primary_days, horizon_secondary_days, trigger_news_ids, rationale,
+                        evidence_ids, payload_hash, prompt_version, model_slug, generation_id,
+                        cost_usd, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         prediction.prediction_id,
@@ -319,6 +348,7 @@ class CopilotStore:
                         prediction.series,
                         prediction.direction.value,
                         prediction.confidence,
+                        prediction.calibrated_confidence,
                         prediction.deadband,
                         prediction.secondary_deadband,
                         prediction.horizon_primary_days,
@@ -349,6 +379,9 @@ class CopilotStore:
             series=row["series"],
             direction=row["direction"],
             confidence=row["confidence"],
+            calibrated_confidence=(
+                row["calibrated_confidence"] if "calibrated_confidence" in row.keys() else None
+            ),
             deadband=row["deadband"],
             secondary_deadband=row["secondary_deadband"],
             horizon_primary_days=row["horizon_primary_days"],
@@ -475,6 +508,99 @@ class CopilotStore:
                 (prediction_id, int(horizon_days)),
             ).fetchone()
         return self._row_to_outcome(row) if row is not None else None
+
+    # ------------------------------------------------------------------ #
+    # Outcome reviews (append-only post-mortems)
+    # ------------------------------------------------------------------ #
+    def save_outcome_review(self, review: OutcomeReview) -> None:
+        """Append a deterministic post-mortem; raises on an existing (prediction, horizon)."""
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO outcome_reviews (
+                        prediction_id, horizon_days, ticker, series, as_of_session, exit_session,
+                        direction, confidence, realized_label, return_frac, deadband,
+                        deadband_breach, hit, failure_mode, benchmark_return, excess_return,
+                        blamed_claims, note, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        review.prediction_id,
+                        review.horizon_days,
+                        review.ticker,
+                        review.series,
+                        review.as_of_session.isoformat(),
+                        review.exit_session.isoformat(),
+                        review.direction,
+                        review.confidence,
+                        review.realized_label,
+                        review.return_frac,
+                        review.deadband,
+                        int(review.deadband_breach),
+                        int(review.hit),
+                        review.failure_mode,
+                        review.benchmark_return,
+                        review.excess_return,
+                        json.dumps(review.blamed_claims),
+                        review.note,
+                        _dt(review.reviewed_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(
+                    f"outcome review ({review.prediction_id!r}, {review.horizon_days}) already recorded"
+                ) from exc
+
+    @staticmethod
+    def _row_to_outcome_review(row: sqlite3.Row) -> OutcomeReview:
+        return OutcomeReview(
+            prediction_id=row["prediction_id"],
+            horizon_days=row["horizon_days"],
+            ticker=row["ticker"],
+            series=row["series"],
+            as_of_session=date.fromisoformat(row["as_of_session"]),
+            exit_session=date.fromisoformat(row["exit_session"]),
+            direction=row["direction"],
+            confidence=row["confidence"],
+            realized_label=row["realized_label"],
+            return_frac=row["return_frac"],
+            deadband=row["deadband"],
+            deadband_breach=bool(row["deadband_breach"]),
+            hit=bool(row["hit"]),
+            failure_mode=row["failure_mode"],
+            benchmark_return=row["benchmark_return"],
+            excess_return=row["excess_return"],
+            blamed_claims=json.loads(row["blamed_claims"] or "[]"),
+            note=row["note"] or "",
+            reviewed_at=_parse_dt(row["reviewed_at"]),
+        )
+
+    def get_outcome_review(self, prediction_id: str, horizon_days: int) -> OutcomeReview | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM outcome_reviews WHERE prediction_id = ? AND horizon_days = ?",
+                (prediction_id, int(horizon_days)),
+            ).fetchone()
+        return self._row_to_outcome_review(row) if row is not None else None
+
+    def list_outcome_reviews(
+        self, *, ticker: str | None = None, series: str | None = None
+    ) -> list[OutcomeReview]:
+        """All post-mortems (oldest exit session first), optionally filtered."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if ticker is not None:
+            clauses.append("ticker = ?")
+            params.append(ticker.upper())
+        if series is not None:
+            clauses.append("series = ?")
+            params.append(series)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM outcome_reviews {where} ORDER BY exit_session ASC, prediction_id ASC, horizon_days ASC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_outcome_review(row) for row in rows]
 
     # ------------------------------------------------------------------ #
     # Research-run snapshots

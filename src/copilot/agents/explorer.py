@@ -31,6 +31,10 @@ EXPLORER_PROMPT = (
     "- Anchor `entry_reference` and `invalidation_level` to packet values such as `tech.daily.close`, "
     "`tech.support`, `tech.resistance`, or `risk.stop_1_5x`.\n"
     "- List the exact metric IDs you relied on in `cited_metrics`.\n"
+    "- `memory` (when present) is your own resolved discovery track record from BEFORE this "
+    "date: hit rate vs mean conviction, calibration gap and failure modes. Use it ONLY to temper "
+    "`conviction` (be more conservative when conviction has run hot); never copy a past bias and "
+    "never cite memory numbers as evidence.\n"
     "- Output a single JSON object matching the DiscoveryReport schema. Research setups only, never advice."
 )
 
@@ -171,6 +175,7 @@ def run_discovery(
     top_n: int = 10,
     role: Literal["cheap", "strong"] = "cheap",
     exclude_tickers: Sequence[str] = (),
+    memory: dict[str, Any] | None = None,
 ) -> tuple[DiscoveryReport, DiscoveryAudit, list[ScreenerCandidate], list[str]]:
     """Run deterministic screening followed by the exploratory discovery agent.
 
@@ -233,6 +238,8 @@ def run_discovery(
             "universe_size": len(scanned),
             "candidates": [c.model_dump(mode="json") for c in candidates],
         }
+        if memory is not None:
+            payload["memory"] = memory
         res = client.complete_json(
             system_prompt=EXPLORER_PROMPT,
             payload=payload,

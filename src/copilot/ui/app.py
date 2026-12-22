@@ -33,7 +33,9 @@ from copilot.engines.screener import UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.ingest.peer_comps import PEER_TICKERS, load_operating_peer_rows
+from copilot.predict.contract import DISCOVERY_SERIES
 from copilot.predict.discovery import discovery_excluded_tickers, persist_discovery_scan
+from copilot.predict.memory import build_memory_digest
 from copilot.predict.runner import default_providers, run_weekly
 from copilot.predict.scoring import format_scorecard
 from copilot.schemas.predictions import Scorecard
@@ -532,6 +534,15 @@ def _render_scorecard(card: Scorecard) -> None:
     row2[0].metric("95% CI (date-clustered)", ci)
     row2[1].metric("Brier (3-class)", f"{card.brier:.3f}" if card.brier is not None else "n/a")
     row2[2].metric("Log loss", f"{card.log_loss:.3f}" if card.log_loss is not None else "n/a")
+    row3 = st.columns(3)
+    row3[0].metric("Calibration gate", (card.calibration_status or "insufficient").upper())
+    row3[1].metric(
+        "Brier skill vs uniform",
+        f"{card.brier_skill:+.3f}" if card.brier_skill is not None else "n/a",
+    )
+    row3[2].metric("ECE (lower is better)", f"{card.ece:.3f}" if card.ece is not None else "n/a")
+    if card.calibration_status_note:
+        st.caption(card.calibration_status_note)
 
     if card.n_resolved > 0:
         st.markdown("#### Baselines on the identical resolved sample")
@@ -592,7 +603,42 @@ def render_scorecard_tab(data: ui_data.DashboardData) -> None:
         for card in cards
     ]
     idx = st.selectbox("Scorecard slice", options=list(range(len(cards))), format_func=lambda i: labels[i])
-    _render_scorecard(cards[idx])
+    card = cards[idx]
+    _render_scorecard(card)
+
+    st.markdown("#### Why each call worked or failed (deterministic post-mortem)")
+    st.caption(
+        "Every resolved call gets exactly one failure mode derived from frozen fields — direction, "
+        "deadband, event trigger, and the benchmark move over the same window. No LLM is involved, "
+        "so the same records always produce the same post-mortem."
+    )
+    reviews = [
+        r
+        for r in data.outcome_reviews
+        if r.series == card.series and r.horizon_days == card.horizon_days
+    ]
+    if reviews:
+        review_rows = [
+            {
+                "Entry": r.as_of_session.isoformat(),
+                "Exit": r.exit_session.isoformat(),
+                "Ticker": r.ticker,
+                "Call": r.direction,
+                "Conf": round(r.confidence, 2),
+                "Realised": r.realized_label,
+                "Return %": round(r.return_frac * 100, 2),
+                "Deadband %": round(r.deadband * 100, 2),
+                "Result": "hit" if r.hit else "miss",
+                "Failure mode": r.failure_mode,
+                "Benchmark %": None if r.benchmark_return is None else round(r.benchmark_return * 100, 2),
+                "Blamed claims": ", ".join(r.blamed_claims) or "—",
+                "Note": r.note,
+            }
+            for r in reversed(reviews)
+        ]
+        st.dataframe(pd.DataFrame(review_rows), hide_index=True)
+    else:
+        st.info("No post-mortems recorded for this slice yet; they are created when outcomes resolve.")
 
     st.markdown("#### Recorded predictions & resolved outcomes")
     st.dataframe(pd.DataFrame(ui_data.prediction_table(data.predictions, data.outcomes)), hide_index=True)
@@ -1086,6 +1132,12 @@ def render_discovery_tab(db_path: str, settings) -> None:
                         llm = LLMClient(settings=settings, stub=False)
                         scan_as_of = date.today()
                     tracked = discovery_excluded_tickers(CopilotStore(Path(db_path)))
+                    memory = build_memory_digest(
+                        CopilotStore(Path(db_path)),
+                        ticker=None,
+                        series=DISCOVERY_SERIES,
+                        as_of_session=scan_as_of,
+                    )
                     report, audit, candidates, warnings = run_discovery(
                         tickers,
                         market_provider=mkt,
@@ -1093,6 +1145,7 @@ def render_discovery_tab(db_path: str, settings) -> None:
                         llm=llm,
                         top_n=top_n,
                         exclude_tickers=tracked,
+                        memory=memory,
                     )
                     scan_id = f"scan-{scan_as_of.isoformat()}-{uuid4().hex[:8]}"
                     persisted = persist_discovery_scan(

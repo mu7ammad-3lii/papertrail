@@ -28,7 +28,7 @@ from copilot.predict.runner import (
 )
 from copilot.predict.scoring import scorecards
 from copilot.schemas.agents import EvidencePacket
-from copilot.schemas.predictions import Outcome, Prediction, Scorecard
+from copilot.schemas.predictions import Outcome, OutcomeReview, Prediction, Scorecard
 from copilot.storage import CopilotStore, ResearchRunRecord
 
 #: Number of weekly cadence dates and horizon used by the offline demo.
@@ -53,6 +53,7 @@ class DashboardData:
     predictions: list[Prediction] = field(default_factory=list)
     outcomes: list[Outcome] = field(default_factory=list)
     scorecards: list[Scorecard] = field(default_factory=list)
+    outcome_reviews: list[OutcomeReview] = field(default_factory=list)
 
 
 def _momentum_prices(tickers: list[str], settings: Settings) -> dict[str, pd.DataFrame] | None:
@@ -112,6 +113,7 @@ def load_dashboard(
 
     predictions = store.list_predictions()
     outcomes = store.list_outcomes()
+    reviews = store.list_outcome_reviews()
     outcomes_by_pred: dict[str, list[Outcome]] = {}
     for outcome in outcomes:
         outcomes_by_pred.setdefault(outcome.prediction_id, []).append(outcome)
@@ -127,6 +129,7 @@ def load_dashboard(
         predictions=predictions,
         outcomes=outcomes,
         scorecards=cards,
+        outcome_reviews=reviews,
     )
 
 
@@ -144,6 +147,7 @@ def filter_ai_only(data: DashboardData, settings: Settings | None = None) -> Das
     ai_predictions = [p for p in data.predictions if p.model_slug and p.model_slug != "stub"]
     ai_pred_ids = {p.prediction_id for p in ai_predictions}
     ai_outcomes = [o for o in data.outcomes if o.prediction_id in ai_pred_ids]
+    ai_reviews = [r for r in data.outcome_reviews if r.prediction_id in ai_pred_ids]
 
     outcomes_by_pred: dict[str, list[Outcome]] = {}
     for outcome in ai_outcomes:
@@ -161,6 +165,7 @@ def filter_ai_only(data: DashboardData, settings: Settings | None = None) -> Das
         predictions=ai_predictions,
         outcomes=ai_outcomes,
         scorecards=cards,
+        outcome_reviews=ai_reviews,
     )
 
 

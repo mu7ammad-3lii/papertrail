@@ -184,12 +184,21 @@ def momentum_baseline_label(
 # Scorecard
 # --------------------------------------------------------------------------- #
 def _empty_scorecard(series: str, horizon_days: int, n_predictions: int, reason: str) -> Scorecard:
+    from copilot.predict.calibration import (
+        N_CALIBRATION_MIN,
+        calibration_status,
+        calibration_status_note,
+    )
+
     return Scorecard(
         series=series,
         horizon_days=horizon_days,
         n_predictions=n_predictions,
         n_resolved=0,
         coverage=0.0,
+        calibration_status=calibration_status(0),
+        calibration_status_note=calibration_status_note(0),
+        n_required_for_calibration=N_CALIBRATION_MIN,
         note=f"{reason} {RESEARCH_ONLY_DISCLAIMER}",
     )
 
@@ -276,6 +285,19 @@ def compute_scorecard(
         ticker_hits = [hit for (p, _), hit in zip(resolved, hits, strict=True) if p.ticker == ticker]
         by_ticker[ticker] = float(np.mean(ticker_hits))
 
+    from copilot.predict.calibration import (
+        N_CALIBRATION_MIN,
+        UNIFORM_BRIER,
+        calibration_status,
+        calibration_status_note,
+    )
+
+    bins = calibration_bins(confidences, hits)
+    ece = float(
+        sum((b.n / n_resolved) * abs((b.accuracy or 0.0) - (b.mean_confidence or 0.0)) for b in bins)
+    )
+    brier_skill = float(1.0 - brier / UNIFORM_BRIER)
+
     note = (
         f"Harness validation only. {RESEARCH_ONLY_DISCLAIMER} "
         f"N={n_resolved} resolved of {n_predictions} recorded; 95% CI is a date-clustered bootstrap "
@@ -299,9 +321,14 @@ def compute_scorecard(
         class_counts=class_counts,
         predicted_class_counts=predicted_class_counts,
         baselines=baselines,
-        calibration=calibration_bins(confidences, hits),
+        calibration=bins,
         by_ticker=by_ticker,
         note=note,
+        brier_skill=brier_skill,
+        ece=ece,
+        calibration_status=calibration_status(n_resolved),
+        calibration_status_note=calibration_status_note(n_resolved),
+        n_required_for_calibration=N_CALIBRATION_MIN,
     )
 
 
@@ -359,9 +386,12 @@ def format_scorecard(sc: Scorecard) -> str:
     )
     lines.append(
         f"  accuracy {_fmt_opt(sc.accuracy)} | signed {_fmt_opt(sc.signed_accuracy)} | "
-        f"brier {_fmt_opt(sc.brier)} | logloss {_fmt_opt(sc.log_loss)} | "
+        f"brier {_fmt_opt(sc.brier)} | brier_skill {_fmt_opt(sc.brier_skill)} | "
+        f"ece {_fmt_opt(sc.ece)} | logloss {_fmt_opt(sc.log_loss)} | "
         f"mean_conf {_fmt_opt(sc.mean_confidence)} | 95% CI {ci} (clusters={sc.n_dates})"
     )
+    if sc.calibration_status:
+        lines.append(f"  gate: {sc.calibration_status} — {sc.calibration_status_note}")
     if sc.class_counts:
         actual = " ".join(f"{k}={v}" for k, v in sc.class_counts.items())
         called = " ".join(f"{k}={v}" for k, v in sc.predicted_class_counts.items())

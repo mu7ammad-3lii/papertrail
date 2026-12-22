@@ -16,6 +16,8 @@ class GraphState(TypedDict, total=False):
     ticker: str
     as_of: str  # ISO date
     packet: dict[str, Any]
+    #: As-of-safe memory digest (prior resolved cases + calibration summary); may be None.
+    memory: dict[str, Any] | None
 
     fundamental_analysis: dict[str, Any]
     technical_analysis: dict[str, Any]

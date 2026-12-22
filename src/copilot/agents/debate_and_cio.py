@@ -40,6 +40,11 @@ CIO_PROMPT = (
     "horizon ('up', 'flat' or 'down', judged against typical 5-day volatility) and `view_confidence` "
     "in [0, 1] for that label. Use 'flat' when the evidence is balanced; keep confidence <= 0.95.\n"
     "- If `audit_feedback` is present, it lists errors from your previous draft: fix all of them.\n"
+    "- `memory` (when present) is your own resolved track record from BEFORE this session: hit "
+    "rate vs mean confidence, calibration gap, failure modes and a few past cases. Use it ONLY to "
+    "temper `view_confidence` (lower it when confidence has run hot or this ticker has a poor hit "
+    "rate); never copy a past direction, never cite memory numbers as evidence, and ignore it if "
+    "`memory.available` is false or `n_resolved` is small.\n"
     "- Output only the JSON object."
 )
 
@@ -116,6 +121,8 @@ def cio_payload(state: dict[str, Any]) -> dict[str, Any]:
     if state.get("bear_argument"):
         debate["bear"] = state["bear_argument"]
     payload["debate"] = debate or None
+    if state.get("memory"):
+        payload["memory"] = state["memory"]
     return payload
 
 

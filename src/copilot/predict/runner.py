@@ -47,6 +47,8 @@ from copilot.graph import ResearchResult, build_research_graph, run_research
 from copilot.ingest.edgar import EdgarClient, EdgarProvider
 from copilot.ingest.market_data import CSVProvider, MarketDataError, YFinanceProvider
 from copilot.ingest.news import NewsAggregator, RSSClient, google_news_feeds
+from copilot.predict.attribution import review_pending_outcomes
+from copilot.predict.calibration import calibrated_confidence_for
 from copilot.predict.contract import (
     EVENT_SERIES,
     PRIMARY_SERIES,
@@ -63,6 +65,7 @@ from copilot.predict.contract import (
     sessions_until,
     weekly_prediction_id,
 )
+from copilot.predict.memory import build_memory_digest
 from copilot.predict.scoring import scorecards
 from copilot.schemas.agents import NewsItem
 from copilot.schemas.predictions import Outcome, Prediction, Scorecard
@@ -186,6 +189,17 @@ def _audit_gate_and_save(
     else:
         try:
             prices = providers.market.get_prices(result.ticker, as_of=session)
+            raw_confidence = result.memo.view_confidence
+            calibrated = (
+                calibrated_confidence_for(
+                    store,
+                    series=series,
+                    raw_confidence=float(raw_confidence),
+                    as_of_session=session,
+                )
+                if raw_confidence is not None
+                else None
+            )
             prediction = prediction_from_memo(
                 ticker=result.ticker,
                 as_of_session=session,
@@ -195,6 +209,7 @@ def _audit_gate_and_save(
                 prices=prices,
                 series=series,  # type: ignore[arg-type]
                 trigger_news_ids=list(trigger_news_ids),
+                calibrated_confidence=calibrated,
             )
         except (PredictionContractError, MarketDataError) as exc:
             status = "rejected_contract"
@@ -231,6 +246,9 @@ def _summary(
         "prediction_id": prediction.prediction_id if prediction is not None else None,
         "direction": prediction.direction.value if prediction is not None else None,
         "confidence": prediction.confidence if prediction is not None else None,
+        "calibrated_confidence": (
+            prediction.calibrated_confidence if prediction is not None else None
+        ),
         "audit_passed": result.audit.passed if result is not None else None,
         "audit_pass_rate": result.audit.pass_rate if result is not None else None,
         "audit_attempts": result.audit_attempts if result is not None else None,
@@ -299,7 +317,13 @@ def run_weekly(
         try:
             if progress_callback:
                 progress_callback(f"Loading {ticker} filings, market prices, and news")
-            result = run_research(ticker, session, graph=graph, progress_callback=progress_callback)
+            # As-of-safe memory: only outcomes resolved strictly before ``session`` are included.
+            memory = build_memory_digest(
+                store, ticker=ticker, series=PRIMARY_SERIES, as_of_session=session
+            )
+            result = run_research(
+                ticker, session, graph=graph, progress_callback=progress_callback, memory=memory
+            )
         except Exception as exc:  # noqa: BLE001 — one bad ticker must not abort the batch
             summaries.append(_summary(ticker, "error", session, error=f"{type(exc).__name__}: {exc}"))
             continue
@@ -406,7 +430,10 @@ def run_events(
             )
             continue
         try:
-            result = run_research(ticker, entry, graph=graph)
+            memory = build_memory_digest(
+                store, ticker=ticker, series=EVENT_SERIES, as_of_session=entry
+            )
+            result = run_research(ticker, entry, graph=graph, memory=memory)
         except Exception as exc:  # noqa: BLE001 — one bad ticker must not abort the batch
             summaries.append(_summary(ticker, "error", entry, error=f"{type(exc).__name__}: {exc}"))
             continue
@@ -479,6 +506,13 @@ def resolve_pending(
                 continue
             existing.add(key)
             newly.append(outcome)
+
+    # Deterministic post-mortems for every resolved outcome (idempotent; benchmarks optional).
+    try:
+        benchmark_prices = market_provider.get_prices(BENCHMARK_TICKER)
+    except Exception:  # noqa: BLE001 — benchmark is optional context for post-mortems
+        benchmark_prices = None
+    review_pending_outcomes(store, benchmark_prices=benchmark_prices, reviewed_at=now)
     return newly
 
 
