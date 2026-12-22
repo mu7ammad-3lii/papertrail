@@ -990,7 +990,7 @@ def render_predictions_and_quality_tab(data: ui_data.DashboardData, settings) ->
         f"{eq['identity_pass_rate']:.1%}" if eq["identity_pass_rate"] is not None else "n/a",
     )
 
-    q_row2 = st.columns(3)
+    q_row2 = st.columns(4)
     q_row2[0].metric(
         "Citation completeness",
         f"{eq['citation_complete_rate']:.1%}" if eq["citation_complete_rate"] is not None else "n/a",
@@ -1003,6 +1003,7 @@ def render_predictions_and_quality_tab(data: ui_data.DashboardData, settings) ->
         "Predictions (live / stub)",
         f"{eq['n_predictions']} ({eq['live_predictions']} / {eq['stub_predictions']})",
     )
+    q_row2[3].metric("Research runs saved", eq["n_runs"])
     cost_label = f" · Total logged LLM cost: ${eq['total_cost_usd']:.4f}" if eq["total_cost_usd"] is not None else ""
     st.caption(
         f"Snapshot across {eq['n_runs']} research run(s): {eq['n_resolved_primary']} resolved 5d call(s), "
@@ -1065,6 +1066,10 @@ def render_predictions_and_quality_tab(data: ui_data.DashboardData, settings) ->
         s_cols[3].metric(
             "Mean confidence",
             f"{mean_conf:.0%}" if mean_conf is not None else "n/a",
+        )
+        st.caption(
+            "Matching calls counts accepted predictions matching the filters. Every analysis attempt is "
+            "persisted in SQLite; rejected drafts remain listed under Run History."
         )
 
         st.dataframe(pd.DataFrame(filtered), hide_index=True, width="stretch")

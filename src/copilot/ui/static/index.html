@@ -978,6 +978,10 @@ function renderPQ() {
       <select id="pqModel">${opts("Model").map((v) => `<option ${v===f.model?"selected":""}>${esc(v)}</option>`).join("")}</select>
     </div>
 
+    <div class="hc-sub" style="margin:-2px 0 10px;">
+      Matching Calls counts accepted predictions matching the filters. Every analysis attempt is persisted in SQLite; drafts rejected by the auditor or contract stay visible under Run History (${eq.n_runs} research runs saved).
+    </div>
+
     <div class="kpi-grid-4">
       <div class="hud-card kpi-box"><div class="k-label">Matching Calls</div><div class="k-val">${filtered.length}</div></div>
       <div class="hud-card kpi-box"><div class="k-label">Resolved (5d)</div><div class="k-val">${res.length}</div></div>

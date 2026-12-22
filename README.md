@@ -226,6 +226,14 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   Every prediction stores ticker, session, series, direction, confidence,
   deadbands, horizons, evidence IDs, payload hash, prompt version, model slugs
   and generation IDs.
+- **What persists from the UI** — every analysis (HUD Analyze, Streamlit
+  Analyze, runner CLI or scheduled job) writes a snapshot to `research_runs`
+  in `DB_PATH` (default `data/copilot.sqlite`), including drafts rejected by
+  the auditor or prediction contract. Only accepted calls add a `predictions`
+  row. The **Matching Calls** count and **Predictions & Quality** table in the
+  HUD (and Streamlit) count/show those accepted predictions after filters;
+  rejected or duplicate attempts stay visible under **Run History**. Both UIs
+  read the same SQLite file when pointed at the same `DB_PATH`.
 - **Scoring** — five reportable slices in a stable order: `weekly_primary` at
   5d and 1d, `event` at 5d and 1d, and `discovery` at 5d. Each slice reports
   accuracy (3-class), signed accuracy, Brier and log loss using the implied
