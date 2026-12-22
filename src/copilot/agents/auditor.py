@@ -13,9 +13,10 @@ No LLM is involved here. The auditor checks an :class:`AgentMemo` against the
    ``risk_limits``) are extracted with a regex and matched against the same
    metric set (rounding-aware, percent form, ``$331.84B``-style suffixes).
    Tokens such as ``10-K``, ``FY2024``, ``Q3``, ``rsi_14`` or ISO dates are not
-   treated as numeric claims. A number that only appears in a cited news
-   title/summary is accepted as disclosure text. Anything else is flagged as
-   ungrounded.
+   treated as numeric claims, and digits inside a packet citation id (e.g. the
+   accession number in ``sec-8k-0001628280-26-077948``) are masked before
+   extraction. A number that only appears in a cited news title/summary is
+   accepted as disclosure text. Anything else is flagged as ungrounded.
 3. **Citations & metadata** — citations must all exist in the packet
    (metric IDs and news IDs), must not be empty, every claim's metric must be
    cited, and the memo's ``ticker`` / ``as_of_date`` must equal the packet's.
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -133,6 +135,20 @@ def extract_prose_numbers(text: str) -> list[NumberToken]:
             )
         )
     return tokens
+
+
+def mask_citation_ids(text: str, citation_ids: Iterable[str]) -> str:
+    """Blank out known packet citation ids so digits inside them are not audited.
+
+    A model may name a packet reference in prose (e.g. ``sec-8k-0001628280-26-077948``
+    or ``news.edgar.0001045810-26-000056``). The accession digits are part of the
+    identifier, not numeric claims; masking keeps offsets intact for extraction.
+    """
+    masked = text or ""
+    for ident in sorted({i for i in citation_ids if i}, key=len, reverse=True):
+        if ident in masked:
+            masked = masked.replace(ident, " " * len(ident))
+    return masked
 
 
 def _matches_scaled(
@@ -324,8 +340,9 @@ def audit_memo(
     prose_total = 0
     prose_supported = 0
     ungrounded: list[str] = []
+    known_ids = packet.citation_ids()
     for text in prose_fields:
-        for token in extract_prose_numbers(text):
+        for token in extract_prose_numbers(mask_citation_ids(text, known_ids)):
             prose_total += 1
             ok, _, _ = _match_prose_token(token, metrics)
             if ok or _in_news_corpus(token, corpus):
@@ -408,7 +425,10 @@ def audit_feedback_lines(memo: AgentMemo, packet: EvidencePacket, audit: AuditRe
         )
     for raw in audit.ungrounded_numbers:
         lines.append(
-            f"Remove or ground the prose number {raw!r}: it does not match any EvidencePacket metric within tolerance."
+            f"Remove or ground the prose number {raw!r}: it does not match any EvidencePacket "
+            "metric within tolerance. Use signed metric values exactly (write a negative growth "
+            "rate as '-14.7%', never '14.7% decline'), and never write VaR confidence levels "
+            "(95%/99%) as prose numbers — name the metric ID (e.g. risk.var_95_hist) instead."
         )
     for cid in audit.invalid_citations:
         lines.append(
@@ -434,5 +454,6 @@ __all__ = [
     "audit_feedback_lines",
     "audit_memo",
     "extract_prose_numbers",
+    "mask_citation_ids",
     "verify_claim",
 ]

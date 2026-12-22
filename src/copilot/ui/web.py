@@ -300,6 +300,7 @@ def _build_dashboard_payload(
                 "attempts": r.audit_attempts,
                 "model": r.model_slug or ("stub" if _is_stub_run(r) else "unknown"),
                 "prediction_id": r.prediction_id or "",
+                "warnings": list(r.audit.warnings),
                 "created_at": r.created_at.isoformat(timespec="seconds"),
             }
             for r in all_runs

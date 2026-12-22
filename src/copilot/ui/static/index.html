@@ -553,12 +553,12 @@ const fmtMoney = (v) => {
 const fmtPct = (v, d = 1) => (v === null || v === undefined ? "n/a" : `${(v * 100).toFixed(d)}%`);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function toast(msg) {
+function toast(msg, ms = 3200) {
   const el = document.createElement("div");
   el.className = "toast";
   el.textContent = msg;
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), ms);
 }
 
 function sparkSVG(vals, color) {
@@ -929,8 +929,9 @@ async function runDeepAnalyze(sym) {
         state.deepScan[sym] = { status: "done", result: r };
         toast(`Analysis complete for ${sym} (recorded for ${r.session || "latest session"}). Click "VIEW ${sym} IN TODAY" or the row to inspect it.`);
       } else {
-        state.deepScan[sym] = { status: "error", error: r.error || status };
-        toast(`Analysis for ${sym} was not accepted (${status}). See Run History for details.`);
+        const reason = r.error || status;
+        state.deepScan[sym] = { status: "error", error: reason };
+        toast(`Analysis for ${sym} was not accepted (${status}): ${reason}`, 6500);
       }
     }
   } catch (err) {
@@ -1132,13 +1133,14 @@ function renderHistory() {
   return `
     <h1 class="panel-title">RUN HISTORY <span class="accent">//</span> ${runs.length} SNAPSHOTS</h1>
     <div class="tbl-wrap"><table>
-      <thead><tr><th>Created (UTC)</th><th>Ticker</th><th>Session</th><th>Series</th><th>Status</th><th>Audit</th><th>Pass Rate</th><th>Drafts</th><th>Model</th></tr></thead>
+      <thead><tr><th>Created (UTC)</th><th>Ticker</th><th>Session</th><th>Series</th><th>Status</th><th>Audit</th><th>Pass Rate</th><th>Drafts</th><th>Model</th><th>Rejection / Audit Reason</th></tr></thead>
       <tbody>${runs.map((r)=>`<tr>
         <td>${esc(r.created_at)}</td><td><strong>${esc(r.ticker)}</strong></td><td>${esc(r.as_of_session)}</td>
         <td>${esc(r.series)}</td><td>${esc(r.status)}</td>
         <td><span class="pill ${r.audit_passed?"pass":"fail"}">${r.audit_passed?"PASS":"FAIL"}</span></td>
         <td>${fmtPct(r.pass_rate)}</td><td>${r.attempts??"—"}</td><td>${esc(r.model)}</td>
-      </tr>`).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--muted);">No research runs found.</td></tr>`}</tbody>
+        <td>${esc((r.warnings || []).join(" · ")) || "—"}</td>
+      </tr>`).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);">No research runs found.</td></tr>`}</tbody>
     </table></div>
   `;
 }
@@ -1311,7 +1313,7 @@ document.getElementById("analyzeBtn").onclick = async () => {
       const st = out.result?.status || "recorded";
       if (st === "duplicate") toast(`${sym} already has a weekly call for the ${out.result?.session || "current"} cycle — no duplicate prediction recorded.`);
       else if (st === "recorded") toast(`Analysis complete for ${sym} (recorded for ${out.result?.session || "latest session"}).`);
-      else toast(`Analysis for ${sym} not accepted (${st}). See Run History for details.`);
+      else toast(`Analysis for ${sym} not accepted (${st}): ${out.result?.error || "see Run History for details"}`, 6500);
       await loadDashboard(sym, state.aiOnly);
     }
   } catch (err) {

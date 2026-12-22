@@ -11,6 +11,7 @@ from copilot.agents.auditor import (
     audit_feedback_lines,
     audit_memo,
     extract_prose_numbers,
+    mask_citation_ids,
     verify_claim,
 )
 from copilot.schemas.agents import AgentMemo, EvidencePacket, NewsItem, NumericClaim
@@ -316,3 +317,46 @@ def test_audit_min_pass_rate_is_configurable() -> None:
     assert not audit.passed
     assert 0.9 < audit.pass_rate < 1.0  # 12 of 13 checks grounded
     assert audit.ungrounded_numbers == ["12.34%"]
+
+
+def test_prose_citation_id_digits_are_not_ungrounded_numbers() -> None:
+    packet = make_packet()
+    sec_id = "sec-8k-0001628280-26-077948"
+    extra_news = packet.news[0].model_copy(
+        update={
+            "id": sec_id,
+            "source": "SEC EDGAR 8-K",
+            "title": "8-K: Item 5.02 Departure/Election of Directors or Principal Officers",
+            "summary": "",
+        }
+    )
+    packet = packet.model_copy(update={"news": [*packet.news, extra_news]})
+    memo = make_good_memo().model_copy(
+        update={
+            "bear_case": [
+                *make_good_memo().bear_case,
+                f"Officer departure disclosed in {sec_id}.",
+            ],
+            "citations": [*make_good_memo().citations, sec_id],
+        }
+    )
+    audit = audit_memo(memo, packet)
+    assert audit.passed, audit.warnings
+    assert audit.ungrounded_numbers == []
+
+
+def test_mask_citation_ids_preserves_length_and_still_flags_invented_ids() -> None:
+    sec_id = "sec-8k-0001628280-26-077948"
+    text = f"Filed {sec_id} and fabricated 11.11%."
+    masked = mask_citation_ids(text, [sec_id])
+    assert len(masked) == len(text)
+    assert sec_id not in masked
+    assert masked.endswith("and fabricated 11.11%.")
+    # An id that is not in the packet is still audited as prose numbers.
+    packet = make_packet()
+    memo = make_good_memo().model_copy(
+        update={"bear_case": [*make_good_memo().bear_case, f"See {sec_id}."]}
+    )
+    audit = audit_memo(memo, packet)
+    assert not audit.passed
+    assert audit.ungrounded_numbers == ["077948"]
