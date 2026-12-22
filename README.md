@@ -48,7 +48,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 174 tests, no API keys needed (addopts is already -q)
+pytest                         # 195 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -62,6 +62,12 @@ python -m copilot.predict.runner --mode resolve --offline --db data/demo.sqlite
 
 # Queue any older discovery_ideas rows as series='discovery' predictions (idempotent)
 python -m copilot.predict.discovery --backfill --offline
+
+# Move stub/demo rows out of the live DB into data/demo.sqlite (dry run by default)
+python scripts/split_demo_data.py --apply
+
+# Daily outcome resolver + post-mortems + scorecards on the live DB (scheduled Mon-Fri 23:45)
+bash scripts/daily_resolve.sh
 
 # Streamlit dashboard (sidebar has a one-click "Run offline demo (stub LLM)" button)
 streamlit run src/copilot/ui/app.py
@@ -209,8 +215,22 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   `always_down`, `always_flat`, `class_prior_random` and `momentum_20d`.
 - **Runner CLI** — `--mode weekly|event|resolve`, `--as-of`, `--tickers`,
   `--db`, `--offline`, `--stub-llm`, `--debate`, `--event-lookback-days`,
-  `--max-audit-attempts`. Designed for cron in WSL; the POC can be run manually
-  each week.
+  `--max-audit-attempts`. Weekly/event calls stay manual (they spend LLM
+  budget); `--mode resolve` is automated (next bullet).
+- **Daily resolver** — `scripts/daily_resolve.sh` runs
+  `--mode resolve` on the live DB after the US close: it resolves every closed
+  horizon, writes the deterministic post-mortems (`outcome_reviews`), and
+  prints the refreshed scorecards. It is idempotent, so stale or missing price
+  bars are retried on the next run. Output appends to `data/logs/resolver.log`.
+  On Windows it is scheduled with Task Scheduler as `TradingCopilotDailyResolve`
+  (Mon–Fri 23:45 local, `wsl.exe -d Ubuntu -- bash
+  /home/muhammad/trading/scripts/daily_resolve.sh`); the equivalent
+  crontab line in WSL is `45 23 * * 1-5 /home/muhammad/trading/scripts/daily_resolve.sh`.
+- **Demo vs live data** — stub-LLM offline demos live in `data/demo.sqlite`;
+  `scripts/split_demo_data.py --apply` moves any stub predictions, outcomes,
+  post-mortems and research runs out of the live `data/copilot.sqlite` (with a
+  timestamped backup in `data/backups/` first). Stub rows are also excluded
+  from memory retrieval and calibration in code.
 
 **Harness validation, not alpha.** About 43 primary calls per month means months
 of data are needed before any accuracy claim is statistically meaningful. The
@@ -302,7 +322,7 @@ src/copilot/
   predict/           prediction contract, runner, scoring, discovery persistence
   eval/              golden point-in-time replay scorecard
   ui/                Streamlit app + pure testable data helpers
-scripts/             fixture builders (EDGAR, prices, golden cases)
+scripts/             fixture builders + maintenance (split_demo_data, daily_resolve)
 data/fixtures/       cached EDGAR + price fixtures for offline replay (watchlist + untracked discovery leaders)
 data/golden_cases.json   pinned golden cases
 tests/               pytest suite (offline, no API keys)

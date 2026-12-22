@@ -21,3 +21,4 @@ data/*.sqlite-shm
 # OS / editors
 .DS_Store
 Thumbs.db
+data/backups/
