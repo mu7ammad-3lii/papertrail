@@ -48,7 +48,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 195 tests, no API keys needed (addopts is already -q)
+pytest                         # 207 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -92,9 +92,16 @@ comments is in `.env.example`):
 |---|---|---|
 | `OPENROUTER_API_KEY` | unset | Required when `LLM_PROVIDER=openrouter` |
 | `LLM_PROVIDER` | `google` | `google` (AI Studio) or `openrouter` |
-| `GEMINI_API_KEY` | unset | Gemini API key from Google AI Studio |
+| `GEMINI_API_KEY` | unset | Primary Gemini API key from Google AI Studio |
+| `GEMINI_API_KEYS` | unset | Optional extra Gemini keys (comma-separated, other accounts/projects); rotated per request |
+| `OPENROUTER_API_KEYS` | unset | Same optional key-pool support for OpenRouter |
 | `GEMINI_MODEL_CHEAP` | `gemini-3.5-flash-lite` | Model for research workers |
 | `GEMINI_MODEL_STRONG` | `gemini-3.5-flash-lite` | Model for CIO synthesis |
+| `LLM_RPM_LIMIT` | `14` | Client-side requests/minute cap per key (`0` disables) |
+| `LLM_TPM_LIMIT` | `240000` | Client-side input-tokens/minute cap per key (`0` disables) |
+| `LLM_RPD_LIMIT` | `495` | Client-side requests/day cap per key, resets midnight PT (`0` disables) |
+| `LLM_RATE_LIMIT_RETRIES` | `8` | HTTP 429 responses one call may ride through (key rotation / `Retry-After`) |
+| `LLM_MAX_WAIT_SECONDS` | `90` | Longest client-side wait for an RPM/TPM slot before failing the call |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | OpenRouter-compatible endpoint |
 | `OPENROUTER_MODEL_CHEAP` | unset | Model for workers, extraction, routing, news triage, and optional debate |
 | `OPENROUTER_MODEL_STRONG` | unset | Model for CIO synthesis |
@@ -158,7 +165,14 @@ comments is in `.env.example`):
 
 `LLMClient` wraps Google AI Studio and OpenRouter (OpenAI-compatible) with retry-on-validation,
 JSON/Pydantic enforcement, per-attempt logging (`calls` + JSONL) and the
-`data_collection: deny` guardrail. LangGraph fans out four cheap-model workers
+`data_collection: deny` guardrail. It also enforces a client-side throttle per
+API key (RPM/TPM/RPD sliding windows, defaults sized for the Gemini free tier)
+and rotates across a key pool (`GEMINI_API_KEYS`, least-recently-used so
+parallel workers spread out). HTTP 429s mark that key for cooldown using
+`Retry-After` / `retryDelay` (or the rest of the Pacific day for daily-quota
+errors) and retry on the next key; the Gemini SDK's hidden retries are disabled
+so rotation is deterministic. Usage records `key_index` (never the key) for
+diagnostics. LangGraph fans out four cheap-model workers
 (fundamentals, technicals, risk, news) over the `EvidencePacket`, optionally
 runs a bull/bear debate, then a strong-model CIO writes a memo. The
 **deterministic auditor** (`agents/auditor.py`) re-checks every structured

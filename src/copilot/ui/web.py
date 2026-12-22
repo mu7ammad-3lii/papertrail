@@ -190,7 +190,7 @@ def _build_dashboard_payload(
     eq = ui_data.engine_quality_summary(all_runs, data.predictions, data.outcomes)
 
     provider = settings.active_llm_provider
-    provider_key = settings.gemini_api_key if provider == "google" else settings.openrouter_api_key
+    has_key = settings.has_llm_key
     provider_model = settings.gemini_model_cheap if provider == "google" else settings.openrouter_model_cheap
     provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
 
@@ -273,7 +273,7 @@ def _build_dashboard_payload(
         "system": {
             "provider": provider_name,
             "model": provider_model,
-            "live_ready": bool(provider_key and not settings.llm_stub_mode),
+            "live_ready": bool(has_key and not settings.llm_stub_mode),
             "account_equity": settings.account_equity,
             "risk_per_trade": settings.risk_per_trade,
             "max_position_pct": settings.max_position_pct,
@@ -491,8 +491,7 @@ async def api_discovery_history(request: Request) -> JSONResponse:
 
 
 def _analyze_response(ticker: str, settings: Settings) -> JSONResponse:
-    provider = settings.active_llm_provider
-    has_key = bool(settings.gemini_api_key if provider == "google" else settings.openrouter_api_key)
+    has_key = settings.has_llm_key
     if not has_key or settings.llm_stub_mode:
         return JSONResponse({"error": "No live API key configured in .env."}, status_code=400)
     try:

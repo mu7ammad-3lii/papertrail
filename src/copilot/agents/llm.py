@@ -10,6 +10,10 @@ Design rules
   guardrail) unless disabled in settings.
 * Each call records model slug, prompt version, generation id, token usage and
   cost. Live calls are appended as JSONL to ``<data_dir>/logs/llm_calls.jsonl``.
+* Client-side throttling keeps each API key under configurable RPM/TPM/RPD
+  limits (defaults fit the Gemini free tier) and rotates across multiple keys
+  (``GEMINI_API_KEYS``). HTTP 429 responses cool that key down (honoring
+  ``Retry-After`` and daily quotas) and retry on another key.
 * In stub mode (no API key, ``LLM_STUB_MODE=true``, or ``stub=True``) responses
   are produced deterministically from the payload, so the entire graph runs in
   offline tests without any keys or network access.
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
@@ -27,6 +32,13 @@ from typing import Any, Generic, Literal, TypeGuard, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from copilot.agents.rate_limit import (
+    DEFAULT_429_COOLDOWN_SECONDS,
+    KeyPool,
+    KeyPoolError,
+    is_rate_limit_error,
+    rate_limit_details,
+)
 from copilot.config import Settings, get_settings
 from copilot.schemas.agents import (
     AgentMemo,
@@ -78,6 +90,8 @@ class LLMCallMeta:
     attempts: int = 1
     payload_hash: str | None = None
     schema: str | None = None
+    #: Which pooled API key served the request (index only; never the key itself).
+    key_index: int | None = None
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
@@ -103,9 +117,9 @@ class LLMClient:
         usage_log_path: Path | str | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self._keys: tuple[str, ...] = tuple(self.settings.active_llm_keys)
         if stub is None:
-            key = self.settings.gemini_api_key if self.settings.active_llm_provider == "google" else self.settings.openrouter_api_key
-            stub = bool(self.settings.llm_stub_mode) or not bool(key)
+            stub = bool(self.settings.llm_stub_mode) or not bool(self._keys)
         self.stub = bool(stub)
         #: When True, stub memo output plants one wrong claim + one ungrounded number
         #: (used to exercise the auditor's regenerate loop in tests).
@@ -117,23 +131,50 @@ class LLMClient:
             self.usage_log_path = self.settings.data_dir / "logs" / "llm_calls.jsonl"
         else:
             self.usage_log_path = None
+        #: Single injected client (tests/legacy); normally one lazy client per pooled key.
         self._client: Any | None = None
+        self._clients: dict[int, Any] = {}
+        self._clients_lock = threading.Lock()
+        self._pool: KeyPool | None = None
+        if self._keys:
+            self._pool = KeyPool(
+                self._keys,
+                rpm_limit=self.settings.llm_rpm_limit,
+                tpm_limit=self.settings.llm_tpm_limit,
+                rpd_limit=self.settings.llm_rpd_limit,
+                max_wait_seconds=self.settings.llm_max_wait_seconds,
+            )
 
     # ------------------------------------------------------------------ #
-    def _openai(self) -> Any:
-        if self._client is None:
-            from openai import OpenAI  # lazy import: not needed in stub mode
+    def _client_for(self, key_index: int) -> Any:
+        if self._client is not None:
+            return self._client
+        with self._clients_lock:
+            client = self._clients.get(key_index)
+            if client is None:
+                from openai import OpenAI  # lazy import: not needed in stub mode
 
-            google = self.settings.active_llm_provider == "google"
-            api_key = self.settings.gemini_api_key if google else self.settings.openrouter_api_key
-            if not api_key:
-                key_name = "GEMINI_API_KEY" if google else "OPENROUTER_API_KEY"
-                raise LLMError(
-                    f"{key_name} is not configured (set LLM_STUB_MODE=true for offline runs)"
+                google = self.settings.active_llm_provider == "google"
+                if not self._keys or key_index >= len(self._keys):
+                    key_name = (
+                        "GEMINI_API_KEY / GEMINI_API_KEYS"
+                        if google
+                        else "OPENROUTER_API_KEY / OPENROUTER_API_KEYS"
+                    )
+                    raise LLMError(
+                        f"{key_name} is not configured (set LLM_STUB_MODE=true for offline runs)"
+                    )
+                base_url = self.settings.gemini_base_url if google else self.settings.openrouter_base_url
+                # max_retries=0: the SDK's hidden retry would reuse the same rate-limited
+                # key; retries, key rotation and 429 cooldowns are handled in complete_json.
+                client = OpenAI(
+                    api_key=self._keys[key_index],
+                    base_url=base_url,
+                    timeout=self.settings.llm_timeout_seconds,
+                    max_retries=0,
                 )
-            base_url = self.settings.gemini_base_url if google else self.settings.openrouter_base_url
-            self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=self.settings.llm_timeout_seconds)
-        return self._client
+                self._clients[key_index] = client
+            return client
 
     def _model_for(self, role: ModelRole) -> str:
         if self.settings.active_llm_provider == "google":
@@ -189,7 +230,12 @@ class LLMClient:
             return LLMResult(parsed=parsed, meta=meta, raw_text=parsed.model_dump_json())
 
         model = self._model_for(role)
-        client = self._openai()
+        pool = self._pool
+        if pool is None:
+            raise LLMError(
+                "No live API key configured (set GEMINI_API_KEY / GEMINI_API_KEYS or "
+                "LLM_STUB_MODE=true for offline runs)"
+            )
         schema_text = json.dumps(schema.model_json_schema(), separators=(",", ":"))
         messages: list[dict[str, str]] = [
             {
@@ -204,9 +250,21 @@ class LLMClient:
             if self.settings.llm_deny_data_collection:
                 extra_body["provider"] = {"data_collection": "deny"}
 
-        last_error: str = ""
-        started = time.monotonic()
-        for attempt in range(1, max_retries + 2):
+        # Conservative input-token estimate for the TPM window (reconciled with usage).
+        est_prompt_tokens = max(1, sum(len(m["content"]) for m in messages) // 3)
+        provider_label = "Google" if self.settings.active_llm_provider == "google" else "OpenRouter"
+        last_error = ""
+        api_attempts = 0
+        error_attempts = 0
+        rate_limit_hits = 0
+        max_rate_limit_hits = max(0, int(self.settings.llm_rate_limit_retries))
+
+        while True:
+            try:
+                key_index = pool.acquire(est_prompt_tokens)
+            except KeyPoolError as exc:
+                raise LLMError(f"{provider_label} throttle: {exc}") from exc
+            api_attempts += 1
             t0 = time.monotonic()
             extra_kwargs: dict[str, Any] = {}
             if self.settings.llm_max_tokens is not None:
@@ -218,6 +276,7 @@ class LLMClient:
             if extra_body:
                 extra_kwargs["extra_body"] = extra_body
             try:
+                client = self._client_for(key_index)
                 resp = client.chat.completions.create(
                     model=model,
                     messages=messages,  # type: ignore[arg-type]
@@ -225,12 +284,29 @@ class LLMClient:
                     response_format={"type": "json_object"},
                     **extra_kwargs,
                 )
-            except Exception as exc:  # noqa: BLE001 — SDK/network errors → retry then fail
-                last_error = f"{type(exc).__name__}: {exc}"
-                if attempt <= max_retries:
-                    time.sleep(min(2.0 ** (attempt - 1) * 0.5, 4.0))
+            except Exception as exc:  # noqa: BLE001 — SDK/network errors → retry/rotate
+                if is_rate_limit_error(exc):
+                    rate_limit_hits += 1
+                    retry_after, daily = rate_limit_details(exc)
+                    last_error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    pool.reconcile(key_index, est_prompt_tokens, 0)
+                    if daily:
+                        pool.mark_daily_exhausted(key_index)
+                    pool.mark_cooldown(
+                        key_index,
+                        retry_after if retry_after is not None else DEFAULT_429_COOLDOWN_SECONDS,
+                    )
+                    if rate_limit_hits > max_rate_limit_hits:
+                        raise LLMError(
+                            f"{provider_label} rate limit persisted after {rate_limit_hits} hit(s) "
+                            f"for {model}: {last_error}"
+                        ) from exc
                     continue
-                provider_label = "Google" if self.settings.active_llm_provider == "google" else "OpenRouter"
+                error_attempts += 1
+                last_error = f"{type(exc).__name__}: {exc}"
+                if error_attempts <= max_retries:
+                    time.sleep(min(2.0 ** (error_attempts - 1) * 0.5, 4.0))
+                    continue
                 raise LLMError(f"{provider_label} request failed for {model}: {last_error}") from exc
             latency_ms = (time.monotonic() - t0) * 1000.0
             raw_text = (resp.choices[0].message.content or "").strip() if resp.choices else ""
@@ -239,29 +315,37 @@ class LLMClient:
             if cost is None and usage is not None:
                 extra = getattr(usage, "model_extra", None) or {}
                 cost = extra.get("cost")
+            prompt_tokens = getattr(usage, "prompt_tokens", None)
+            pool.reconcile(
+                key_index,
+                est_prompt_tokens,
+                prompt_tokens if isinstance(prompt_tokens, int) else None,
+            )
             meta = LLMCallMeta(
                 role=role,
                 model=model,
                 prompt_version=prompt_version,
                 stub=False,
                 generation_id=getattr(resp, "id", None),
-                prompt_tokens=getattr(usage, "prompt_tokens", None),
+                prompt_tokens=prompt_tokens,
                 completion_tokens=getattr(usage, "completion_tokens", None),
                 cost_usd=float(cost) if cost is not None else None,
                 latency_ms=latency_ms,
                 temperature=temperature,
-                attempts=attempt,
+                attempts=api_attempts,
                 payload_hash=p_hash,
                 schema=schema.__name__,
+                key_index=key_index,
             )
             try:
                 data = json.loads(_strip_json_fences(raw_text))
                 parsed = schema.model_validate(data)
             except (json.JSONDecodeError, ValidationError) as exc:
+                error_attempts += 1
                 last_error = f"{type(exc).__name__}: {exc}"
-                meta.attempts = attempt
+                meta.attempts = api_attempts
                 self._record(meta)
-                if attempt <= max_retries:
+                if error_attempts <= max_retries:
                     messages.append({"role": "assistant", "content": raw_text or "{}"})
                     messages.append(
                         {
@@ -271,12 +355,10 @@ class LLMClient:
                     )
                     continue
                 raise LLMError(
-                    f"LLM output failed validation after {attempt} attempt(s): {last_error}"
+                    f"LLM output failed validation after {error_attempts} attempt(s): {last_error}"
                 ) from exc
             self._record(meta)
-            _ = started
             return LLMResult(parsed=parsed, meta=meta, raw_text=raw_text)
-        raise LLMError(f"LLM request failed: {last_error}")  # pragma: no cover - loop always returns/raises
 
 
 # --------------------------------------------------------------------------- #
