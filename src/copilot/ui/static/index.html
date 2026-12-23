@@ -240,15 +240,34 @@
     .workspace { grid-template-columns: 1fr; }
   }
 
-  /* Left Watchlist Rail */
-  .rail { display: flex; flex-direction: column; gap: 8px; }
+  /* Left Watchlist Rail — compact scrollable list of collapsed ticker bands */
+  .rail {
+    display: flex; flex-direction: column; gap: 8px;
+    position: sticky; top: 12px;
+    max-height: calc(100vh - 24px);
+  }
+  #watchlistContainer {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column; gap: 6px;
+    overflow-y: auto; padding-right: 4px;
+    overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+  }
+  #watchlistContainer::-webkit-scrollbar { width: 6px; }
+  #watchlistContainer::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+  #watchlistContainer::-webkit-scrollbar-track { background: transparent; }
+  @media (max-width: 980px) {
+    .rail { position: static; max-height: none; }
+    #watchlistContainer { max-height: 320px; }
+  }
   .ticker-card {
     cursor: pointer;
-    padding: 9px 11px;
+    padding: 7px 10px;
     border-radius: 6px;
     background: var(--surface);
     border: 1px solid var(--border);
-    transition: all 0.15s ease;
+    transition: border-color 0.15s ease, background 0.15s ease;
+    flex: 0 0 auto;
   }
   .ticker-card:hover { border-color: var(--accent); }
   .ticker-card.selected {
@@ -256,10 +275,23 @@
     box-shadow: 0 0 0 1px var(--accent), var(--shadow);
     background: var(--surface-solid);
   }
-  .tc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-  .tc-sym { font-family: var(--mono); font-size: 13.5px; font-weight: 800; letter-spacing: 0.03em; }
-  .tc-price { font-family: var(--mono); font-size: 13px; font-weight: 700; text-align: right; }
-  .tc-delta { font-family: var(--mono); font-size: 10px; font-weight: 600; text-align: right; }
+  .tc-band { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .tc-caret {
+    flex: 0 0 auto; width: 9px;
+    font-family: var(--mono); font-size: 10px; color: var(--muted);
+    transition: transform 0.15s ease, color 0.15s ease;
+  }
+  .ticker-card.expanded .tc-caret { transform: rotate(90deg); color: var(--accent); }
+  .tc-sym {
+    font-family: var(--mono); font-size: 13px; font-weight: 800; letter-spacing: 0.03em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tc-band-right { margin-left: auto; display: flex; align-items: baseline; gap: 6px; flex: 0 0 auto; }
+  .tc-price { font-family: var(--mono); font-size: 12px; font-weight: 700; text-align: right; }
+  .tc-delta { font-family: var(--mono); font-size: 9.5px; font-weight: 600; text-align: right; }
+  .tc-detail { display: none; margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--border); }
+  .ticker-card.expanded .tc-detail { display: block; }
+  .tc-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .tc-bottom { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; gap: 8px; }
   .tc-badge {
     font-family: var(--mono); font-size: 9.5px; font-weight: 700;
@@ -574,7 +606,7 @@
   <div class="workspace">
     <!-- Left Rail -->
     <aside class="rail">
-      <div id="watchlistContainer" style="display:flex;flex-direction:column;gap:7px;"></div>
+      <div id="watchlistContainer"></div>
 
       <button class="cta-btn hud-card" id="analyzeBtn">⚡ INITIATE AI ANALYSIS &amp; AUDIT</button>
 
@@ -608,15 +640,31 @@ const state = {
   tab: "today",
   aiOnly: null,
   data: null,
+  dataEtag: null,
+  dataKey: null,
+  version: null,
+  live: false,
+  lastUpdated: null,
   discovery: null,
   paper: null,
+  paperLoaded: false,
+  paperError: false,
+  paperPromise: null,
   discHistory: [],
+  discHistoryLoaded: false,
+  discPromise: null,
   discConfig: { universe: "extended", custom: "UBER, ADBE, CVX, BAC", offline: true },
   discSaved: false,
   deepScan: {},
   dcf: { growth: 0.08, discount: 0.10, terminal: 0.02 },
   dcfResult: null,
+  dcfBusy: false,
   pqFilter: { ticker: "All", series: "All", call: "All", status: "All", model: "All" },
+  reqSeq: 0,
+  abortCtl: null,
+  pendingVersion: null,
+  pointerDown: false,
+  expandedSym: null,
 };
 
 const fmtMoney = (v) => {
@@ -809,41 +857,62 @@ function trajectorySVG(prices, pred) {
 function renderWatchlist() {
   const d = state.data;
   const box = document.getElementById("watchlistContainer");
+  if (!box) return;
   const card = (w) => {
     const sel = w.ticker === state.ticker ? "selected" : "";
+    const expanded = state.expandedSym === w.ticker;
     const dir = w.direction || "none";
     const col = dir === "up" ? "var(--up)" : dir === "down" ? "var(--down)" : dir === "flat" ? "var(--flat)" : "var(--accent)";
     const dSign = w.day_delta >= 0 ? "+" : "";
     const dCol = w.day_delta >= 0 ? "var(--up)" : "var(--down)";
     const trackedTag = w.source === "discovery" ? `<span class="tracked-tag" title="Tracked from Discovery after Deep Analyze">TRACKED</span>` : "";
-    return `<div class="ticker-card ${sel}" data-sym="${w.ticker}">
-      <div class="tc-top">
-        <div>
-          <div class="tc-sym">${w.ticker}${trackedTag}</div>
+    return `<div class="ticker-card ${sel}${expanded ? " expanded" : ""}" data-sym="${esc(w.ticker)}" role="button" tabindex="0" aria-expanded="${expanded}" title="Click to ${expanded ? "collapse" : "expand"} ${esc(w.ticker)}">
+      <div class="tc-band">
+        <span class="tc-caret">▸</span>
+        <span class="tc-sym">${esc(w.ticker)}${trackedTag}</span>
+        <span class="tc-band-right">
+          <span class="tc-price">${w.last_close !== null ? "$" + w.last_close.toFixed(2) : "—"}</span>
+          <span class="tc-delta" style="color:${dCol};">${dSign}${(w.day_delta*100).toFixed(2)}%</span>
+        </span>
+      </div>
+      <div class="tc-detail">
+        <div class="tc-top">
           ${sparkSVG(w.spark, col)}
-        </div>
-        <div style="display:flex;align-items:center;gap:7px;">
-          <div>
-            <div class="tc-price">${w.last_close !== null ? "$" + w.last_close.toFixed(2) : "—"}</div>
-            <div class="tc-delta" style="color:${dCol};">${dSign}${(w.day_delta*100).toFixed(2)}%</div>
-          </div>
           ${ringSVG(w.confidence ?? 0, col, 28)}
         </div>
-      </div>
-      <div class="tc-bottom">
-        <span class="tc-badge ${dir}">${w.direction ? w.direction.toUpperCase() : "NO CALL"}</span>
-        <span class="mono" style="font-size:9.5px;color:var(--muted);">${w.deadband ? `DB ±${(w.deadband*100).toFixed(2)}%` : "—"}</span>
+        <div class="tc-bottom">
+          <span class="tc-badge ${dir}">${w.direction ? w.direction.toUpperCase() : "NO CALL"}</span>
+          <span class="mono" style="font-size:9.5px;color:var(--muted);">${w.deadband ? `DB ±${(w.deadband*100).toFixed(2)}%` : "—"}</span>
+        </div>
       </div>
     </div>`;
   };
   const base = d.watchlist.filter((w) => w.source !== "discovery");
   const added = d.watchlist.filter((w) => w.source === "discovery");
+  const prevScroll = box.scrollTop;
   box.innerHTML = base.map(card).join("") +
     (added.length
       ? `<div class="watchlist-group-label">TRACKED FROM DISCOVERY · ${added.length}</div>` + added.map(card).join("")
       : "");
+  box.scrollTop = prevScroll;
+  const toggleCard = (sym) => {
+    if (state.expandedSym === sym) {
+      state.expandedSym = null;
+      renderWatchlist();
+      return;
+    }
+    state.expandedSym = sym;
+    if (sym !== state.ticker) {
+      loadDashboard(sym, state.aiOnly);
+    } else {
+      renderWatchlist();
+    }
+  };
   box.querySelectorAll(".ticker-card").forEach((el) => {
-    el.onclick = () => loadDashboard(el.dataset.sym, state.aiOnly);
+    el.onclick = () => toggleCard(el.dataset.sym);
+    el.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCard(el.dataset.sym); }
+    };
   });
 }
 
@@ -962,12 +1031,9 @@ function renderToday() {
   `;
 }
 
-function renderPQ() {
-  const d = state.data;
-  const eq = d.engine_quality;
-  const rows = d.predictions_table;
+function pqState() {
+  const rows = state.data?.predictions_table || [];
   const f = state.pqFilter;
-  const opts = (k) => ["All", ...Array.from(new Set(rows.map((r) => String(r[k] ?? "")))).filter(Boolean).sort()];
   const filtered = rows.filter((r) =>
     (f.ticker === "All" || r.Ticker === f.ticker) &&
     (f.series === "All" || r.Series === f.series) &&
@@ -978,31 +1044,19 @@ function renderPQ() {
   const res = filtered.filter((r) => r["5d hit"] === "hit" || r["5d hit"] === "miss");
   const hits = res.filter((r) => r["5d hit"] === "hit").length;
   const meanConf = filtered.length ? filtered.reduce((s, r) => s + Number(r.Confidence), 0) / filtered.length : null;
+  return { rows, filtered, res, hits, meanConf };
+}
+
+function pqOpts(rows, k) {
+  return ["All", ...Array.from(new Set(rows.map((r) => String(r[k] ?? "")))).filter(Boolean).sort()];
+}
+
+function pqBodyHTML() {
+  const d = state.data;
+  const eq = d.engine_quality;
   const g = d.golden_report;
-
+  const { filtered, res, hits, meanConf } = pqState();
   return `
-    <h1 class="panel-title">ALL PREDICTIONS <span class="accent">&amp;</span> ENGINE QUALITY</h1>
-    <div class="kpi-grid-3">
-      <div class="hud-card kpi-box"><div class="k-label">Audit Gate Pass Rate</div><div class="k-val">${fmtPct(eq.audit_pass_rate)}</div></div>
-      <div class="hud-card kpi-box"><div class="k-label">Numeric Grounding (Mean)</div><div class="k-val">${fmtPct(eq.mean_numeric_pass_rate)}</div></div>
-      <div class="hud-card kpi-box"><div class="k-label">Accounting Identities</div><div class="k-val">${fmtPct(eq.identity_pass_rate)}</div></div>
-      <div class="hud-card kpi-box"><div class="k-label">Citation Completeness</div><div class="k-val">${fmtPct(eq.citation_complete_rate)}</div></div>
-      <div class="hud-card kpi-box"><div class="k-label">First-Draft Pass Rate</div><div class="k-val">${fmtPct(eq.first_pass_rate)}</div></div>
-      <div class="hud-card kpi-box"><div class="k-label">Predictions (Live / Stub)</div><div class="k-val">${eq.n_predictions} (${eq.live_predictions} / ${eq.stub_predictions})</div></div>
-    </div>
-
-    <div class="filter-bar">
-      <select id="pqTicker">${opts("Ticker").map((v) => `<option ${v===f.ticker?"selected":""}>${esc(v)}</option>`).join("")}</select>
-      <select id="pqSeries">${opts("Series").map((v) => `<option ${v===f.series?"selected":""}>${esc(v)}</option>`).join("")}</select>
-      <select id="pqCall">${["All","up","flat","down"].map((v) => `<option ${v===f.call?"selected":""}>${v}</option>`).join("")}</select>
-      <select id="pqStatus">${["All","Resolved","Pending"].map((v) => `<option ${v===f.status?"selected":""}>${v}</option>`).join("")}</select>
-      <select id="pqModel">${opts("Model").map((v) => `<option ${v===f.model?"selected":""}>${esc(v)}</option>`).join("")}</select>
-    </div>
-
-    <div class="hc-sub" style="margin:-2px 0 10px;">
-      Matching Calls counts accepted predictions matching the filters. Every analysis attempt is persisted in SQLite; drafts rejected by the auditor or contract stay visible under Run History (${eq.n_runs} research runs saved).
-    </div>
-
     <div class="kpi-grid-4">
       <div class="hud-card kpi-box"><div class="k-label">Matching Calls</div><div class="k-val">${filtered.length}</div></div>
       <div class="hud-card kpi-box"><div class="k-label">Resolved (5d)</div><div class="k-val">${res.length}</div></div>
@@ -1045,6 +1099,39 @@ function renderPQ() {
   `;
 }
 
+function renderPQ() {
+  const d = state.data;
+  const eq = d.engine_quality;
+  const f = state.pqFilter;
+  const rows = d.predictions_table || [];
+  const opts = (k) => pqOpts(rows, k);
+  return `
+    <h1 class="panel-title">ALL PREDICTIONS <span class="accent">&amp;</span> ENGINE QUALITY</h1>
+    <div class="kpi-grid-3">
+      <div class="hud-card kpi-box"><div class="k-label">Audit Gate Pass Rate</div><div class="k-val">${fmtPct(eq.audit_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Numeric Grounding (Mean)</div><div class="k-val">${fmtPct(eq.mean_numeric_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Accounting Identities</div><div class="k-val">${fmtPct(eq.identity_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Citation Completeness</div><div class="k-val">${fmtPct(eq.citation_complete_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">First-Draft Pass Rate</div><div class="k-val">${fmtPct(eq.first_pass_rate)}</div></div>
+      <div class="hud-card kpi-box"><div class="k-label">Predictions (Live / Stub)</div><div class="k-val">${eq.n_predictions} (${eq.live_predictions} / ${eq.stub_predictions})</div></div>
+    </div>
+
+    <div class="filter-bar">
+      <select id="pqTicker">${opts("Ticker").map((v) => `<option ${v===f.ticker?"selected":""}>${esc(v)}</option>`).join("")}</select>
+      <select id="pqSeries">${opts("Series").map((v) => `<option ${v===f.series?"selected":""}>${esc(v)}</option>`).join("")}</select>
+      <select id="pqCall">${["All","up","flat","down"].map((v) => `<option ${v===f.call?"selected":""}>${v}</option>`).join("")}</select>
+      <select id="pqStatus">${["All","Resolved","Pending"].map((v) => `<option ${v===f.status?"selected":""}>${v}</option>`).join("")}</select>
+      <select id="pqModel">${opts("Model").map((v) => `<option ${v===f.model?"selected":""}>${esc(v)}</option>`).join("")}</select>
+    </div>
+
+    <div class="hc-sub" style="margin:-2px 0 10px;">
+      Matching Calls counts accepted predictions matching the filters. Every analysis attempt is persisted in SQLite; drafts rejected by the auditor or contract stay visible under Run History (${eq.n_runs} research runs saved).
+    </div>
+
+    <div id="pqBody">${pqBodyHTML()}</div>
+  `;
+}
+
 function isTrackedTicker(sym) {
   const t = String(sym || "").toUpperCase();
   return (state.data?.tracked_tickers || []).some((x) => String(x).toUpperCase() === t);
@@ -1082,7 +1169,7 @@ async function runDeepAnalyze(sym) {
     return;
   }
   state.deepScan[sym] = "running";
-  renderMain();
+  if (state.tab === "discovery") renderActive();
   toast(`Deep analysis started for ${sym}. You can keep selecting other stocks while it runs.`);
   try {
     const resp = await fetch("/api/analyze", {
@@ -1116,7 +1203,13 @@ async function runDeepAnalyze(sym) {
     toast(`Analysis failed for ${sym}: ${err}`);
   }
   // Refresh in place: stay on the Discovery tab and keep the scan results so more names can be selected.
-  try { await loadDashboard(state.ticker, state.aiOnly); } catch { renderMain(); }
+  state.discHistoryLoaded = false;
+  try {
+    await loadDashboard(state.ticker, state.aiOnly, { force: true });
+    if (state.tab === "discovery") await ensureTabData("discovery");
+  } catch {
+    if (state.data) renderActive();
+  }
 }
 
 function renderDiscovery() {
@@ -1204,7 +1297,7 @@ function renderDiscovery() {
       </table></div>
     ` : `<div class="hud-card subcard" style="margin-bottom:14px;"><div class="hc-sub">Select a universe and click SCAN UNIVERSE to rank setups deterministically and generate grounded trade ideas. Click any idea card, candidate row or saved-log row to deep analyze that ticker.</div></div>`}
     <div class="hud-card subcard">
-      <div class="subcard-head">Saved Exploration Log · ${state.discHistory.length} idea(s) · click any row to deep analyze · audited ideas queue as series=discovery (5d vs momentum_20d)</div>
+      <div class="subcard-head">Saved Exploration Log · ${state.discHistoryLoaded ? `${state.discHistory.length} idea(s)` : "loading…"} · click any row to deep analyze · audited ideas queue as series=discovery (5d vs momentum_20d)</div>
       <div class="tbl-wrap"><table>
         <thead><tr><th>Date</th><th>Ticker</th><th>Setup</th><th>Bias</th><th>Conv</th><th>Entry</th><th>Stop 1.5x</th><th>Audit</th><th>Model</th><th>Deep Scan</th></tr></thead>
         <tbody>${state.discHistory.map((h) => `<tr class="${rowCls(h.ticker)}" data-sym="${esc(h.ticker)}" title="Click to deep analyze ${esc(h.ticker)}">
@@ -1216,7 +1309,7 @@ function renderDiscovery() {
           <td><span class="pill ${h.audit_passed?"pass":"fail"}">${h.audit_passed?"PASS":"FLAG"}</span></td>
           <td>${esc(h.model_slug||"—")}</td>
           <td>${discScanButton(h.ticker)}</td>
-        </tr>`).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);">No saved discovery ideas yet.</td></tr>`}</tbody>
+        </tr>`).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);">${state.discHistoryLoaded ? "No saved discovery ideas yet." : "Loading saved discovery ideas…"}</td></tr>`}</tbody>
       </table></div>
     </div>
   `;
@@ -1331,7 +1424,19 @@ function renderHistory() {
 
 function renderPaper() {
   const p = state.paper;
-  if (!p || !p.exists) {
+  if (!p) {
+    if (state.paperError) {
+      return `<div class="hud-card subcard">
+        <div class="subcard-head">Virtual Paper-Trading Loop <span class="accent">//</span> LOAD FAILED</div>
+        <div class="hc-sub">Could not load the paper ledger. It will refresh on the next data update or tab open.</div>
+      </div>`;
+    }
+    return `<div class="hud-card subcard">
+      <div class="subcard-head">Virtual Paper-Trading Loop <span class="accent">//</span> LOADING…</div>
+      <div class="hc-sub">Fetching the paper ledger…</div>
+    </div>`;
+  }
+  if (!p.exists) {
     return `<div class="hud-card subcard">
       <div class="subcard-head">Virtual Paper-Trading Loop <span class="accent">//</span> NO LEDGER YET</div>
       <div class="hc-sub">No paper ledger exists in this database yet. The post-close loop writes a deterministic
@@ -1406,7 +1511,29 @@ function renderPaper() {
   </div>`;
 }
 
-function renderMain() {
+function setSelectedCard(sym) {
+  document.querySelectorAll("#watchlistContainer .ticker-card").forEach((el) => {
+    el.classList.toggle("selected", el.dataset.sym === sym);
+  });
+}
+
+function setUpdatedLabel() {
+  const el = document.getElementById("hudSub");
+  if (!el) return;
+  const mode = document.documentElement.getAttribute("data-theme") === "light" ? "LIGHT" : "DARK";
+  const stamp = state.lastUpdated ? ` · SYNC ${state.lastUpdated}` : "";
+  el.textContent = `// HUD-V4.2 [${mode.toUpperCase()} MODE] · US EQUITIES${stamp}`;
+}
+
+function updateLivePill() {
+  const el = document.getElementById("hdrStatus");
+  if (!el) return;
+  if (state.live) el.textContent = "SYS-ONLINE · LIVE";
+  else if (state.data) el.textContent = "SYS-ONLINE · RECONNECTING";
+  else el.textContent = "SYS-ONLINE";
+}
+
+function renderChrome() {
   const d = state.data;
   if (!d) return;
   document.getElementById("hdrEquity").textContent = "$" + Number(d.system.account_equity).toLocaleString();
@@ -1415,25 +1542,29 @@ function renderMain() {
   document.getElementById("analyzeBtn").disabled = !d.system.live_ready;
   document.getElementById("aiOnlyToggle").checked = d.ai_only;
   document.getElementById("audCheck").textContent = d.latest_run ? (d.latest_run.audit_passed ? "VERIFIED" : "FLAGGED") : "ARMED";
+  setUpdatedLabel();
+}
 
-  renderWatchlist();
+function bindActive() {
   const panel = document.getElementById("mainPanel");
-  const views = { today: renderToday, pq: renderPQ, discovery: renderDiscovery, track: renderTrack, paper: renderPaper, details: renderDetails, dcf: renderDCF, history: renderHistory };
-  panel.innerHTML = (views[state.tab] || renderToday)();
-
   if (state.tab === "pq") {
     ["Ticker", "Series", "Call", "Status", "Model"].forEach((k) => {
       const el = document.getElementById("pq" + k);
-      if (el) el.onchange = () => { state.pqFilter[k.toLowerCase()] = el.value; renderMain(); };
+      if (!el) return;
+      el.onchange = () => {
+        state.pqFilter[k.toLowerCase()] = el.value;
+        const body = document.getElementById("pqBody");
+        if (body) body.innerHTML = pqBodyHTML();
+      };
     });
   }
   if (state.tab === "discovery") {
     const uEl = document.getElementById("discUniverse");
     const cEl = document.getElementById("discCustom");
     const oEl = document.getElementById("discOffline");
-    if (uEl) uEl.onchange = () => { state.discConfig.universe = uEl.value; state.discSaved = true; renderMain(); };
+    if (uEl) uEl.onchange = () => { state.discConfig.universe = uEl.value; state.discSaved = true; renderActive(); };
     if (cEl) cEl.oninput = () => { state.discConfig.custom = cEl.value; state.discSaved = true; };
-    if (oEl) oEl.onchange = () => { state.discConfig.offline = oEl.checked; state.discSaved = true; renderMain(); };
+    if (oEl) oEl.onchange = () => { state.discConfig.offline = oEl.checked; state.discSaved = true; renderActive(); };
     const btn = document.getElementById("discRunBtn");
     if (btn) btn.onclick = runDiscoveryScan;
     panel.querySelectorAll(".disc-deep-btn, .disc-view-btn, .disc-retry-btn").forEach((b) => {
@@ -1447,35 +1578,236 @@ function renderMain() {
     });
   }
   if (state.tab === "dcf") {
-    const bind = (id, key) => { const el = document.getElementById(id); if (el) el.oninput = () => { state.dcf[key] = Number(el.value) / 100; renderMain(); }; };
-    bind("dcfG", "growth"); bind("dcfD", "discount"); bind("dcfT", "terminal");
+    // Update the value label in place while dragging; never rebuild the panel on ``input``
+    // (a full re-render drops the active slider capture/focus).
+    const bind = (id, key) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.oninput = () => {
+        state.dcf[key] = Number(el.value) / 100;
+        const lbl = el.closest(".slider-item")?.querySelector("label .mono");
+        if (lbl) lbl.textContent = `${Math.round(state.dcf[key] * 100)}%`;
+      };
+    };
+    bind("dcfG", "growth");
+    bind("dcfD", "discount");
+    bind("dcfT", "terminal");
     const calc = document.getElementById("dcfCalcBtn");
-    if (calc) calc.onclick = runDCF;
+    if (calc) {
+      calc.disabled = !!state.dcfBusy;
+      calc.textContent = state.dcfBusy ? "CALCULATING…" : "RECALCULATE DCF";
+      calc.onclick = runDCF;
+    }
   }
 }
 
-async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly) {
-  state.ticker = ticker.toUpperCase();
-  const qs = new URLSearchParams({ ticker: state.ticker });
-  if (aiOnly !== null) qs.set("ai_only", aiOnly ? "1" : "0");
-  const resp = await fetch(`/api/dashboard?${qs.toString()}`);
-  state.data = await resp.json();
-  state.aiOnly = state.data.ai_only;
-  if (!state.discSaved && state.data.system) {
-    // Default Discovery to live when an LLM key is configured, else offline stub.
-    state.discConfig.offline = !state.data.system.live_ready;
+function renderActive() {
+  const d = state.data;
+  if (!d) return;
+  const panel = document.getElementById("mainPanel");
+  const views = { today: renderToday, pq: renderPQ, discovery: renderDiscovery, track: renderTrack, paper: renderPaper, details: renderDetails, dcf: renderDCF, history: renderHistory };
+  panel.innerHTML = (views[state.tab] || renderToday)();
+  bindActive();
+}
+
+function renderMain() {
+  const d = state.data;
+  if (!d) return;
+  renderChrome();
+  renderWatchlist();
+  renderActive();
+}
+
+async function ensureTabData(tab) {
+  if (tab === "paper" && !state.paperLoaded && !state.paperPromise) {
+    state.paperPromise = (async () => {
+      try {
+        const resp = await fetch("/api/paper", { cache: "no-store" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        state.paper = await resp.json();
+        state.paperError = false;
+      } catch {
+        state.paper = null;
+        state.paperError = true;
+      } finally {
+        state.paperLoaded = true;
+        state.paperPromise = null;
+      }
+      if (state.tab === "paper") renderActive();
+    })();
   }
-  if (state.data.llm_budget) renderBudget(state.data.llm_budget);
+  if (tab === "discovery" && !state.discHistoryLoaded && !state.discPromise && state.data && state.aiOnly !== null) {
+    const wantedAi = state.aiOnly;
+    state.discPromise = (async () => {
+      try {
+        const resp = await fetch(`/api/discovery_history?ai_only=${wantedAi ? "1" : "0"}`);
+        const data = await resp.json();
+        if (state.aiOnly !== wantedAi) return;
+        state.discHistory = data.ideas || [];
+        state.discHistoryLoaded = true;
+      } catch {
+        state.discHistoryLoaded = true;
+      } finally {
+        state.discPromise = null;
+      }
+      if (state.tab === "discovery") renderActive();
+    })();
+  }
+  return state.paperPromise || state.discPromise || null;
+}
+
+async function loadDashboard(ticker = state.ticker, aiOnly = state.aiOnly, opts = {}) {
+  const sym = String(ticker || state.ticker).toUpperCase();
+  state.ticker = sym;
+  setSelectedCard(sym);
+  const qs = new URLSearchParams({ ticker: sym });
+  if (aiOnly !== null && aiOnly !== undefined) qs.set("ai_only", aiOnly ? "1" : "0");
+  const aiKey = aiOnly === null || aiOnly === undefined ? "auto" : (aiOnly ? "1" : "0");
+  const key = `${sym}|${aiKey}`;
+  const headers = {};
+  if (!opts.force && state.dataKey === key && state.dataEtag) headers["If-None-Match"] = state.dataEtag;
+  const seq = ++state.reqSeq;
+  if (state.abortCtl) state.abortCtl.abort();
+  const ctl = new AbortController();
+  state.abortCtl = ctl;
   try {
-    const hResp = await fetch(`/api/discovery_history?ai_only=${state.aiOnly ? "1" : "0"}`);
-    const hData = await hResp.json();
-    state.discHistory = hData.ideas || [];
-  } catch { state.discHistory = []; }
-  try {
-    const pResp = await fetch("/api/paper", { cache: "no-store" });
-    state.paper = await pResp.json();
-  } catch { state.paper = null; }
-  renderMain();
+    const resp = await fetch(`/api/dashboard?${qs.toString()}`, { headers, signal: ctl.signal, cache: "no-store" });
+    if (seq !== state.reqSeq) return;
+    if (resp.status === 304) {
+      state.lastUpdated = new Date().toLocaleTimeString();
+      setUpdatedLabel();
+      return;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const payload = await resp.json();
+    if (seq !== state.reqSeq) return;
+    state.data = payload;
+    state.dataEtag = resp.headers.get("ETag");
+    state.dataKey = key;
+    const ver = resp.headers.get("X-Data-Version");
+    if (ver) state.version = ver;
+    state.aiOnly = payload.ai_only;
+    state.lastUpdated = new Date().toLocaleTimeString();
+    if (!state.discSaved && payload.system) {
+      // Default Discovery to live when an LLM key is configured, else offline stub.
+      state.discConfig.offline = !payload.system.live_ready;
+    }
+    if (payload.llm_budget) renderBudget(payload.llm_budget);
+    renderMain();
+    updateLivePill();
+    if (state.tab === "paper" || state.tab === "discovery") ensureTabData(state.tab);
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    toast(`Dashboard load failed: ${err}`);
+  }
+}
+
+function isUserEditing() {
+  if (state.pointerDown) return true;
+  const el = document.activeElement;
+  if (!el || el === document.body) return false;
+  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName === "INPUT") {
+    return el.type === "text" || el.type === "search" || el.type === "number" || el.type === "range";
+  }
+  return false;
+}
+
+async function refreshAfterServerChange(version) {
+  if (isUserEditing()) {
+    // Never rebuild the panel while the user is typing a ticker list or dragging a
+    // DCF slider; flush this refresh as soon as the interaction ends.
+    state.pendingVersion = version || state.pendingVersion || "pending";
+    return;
+  }
+  state.pendingVersion = null;
+  if (version) state.version = version;
+  state.paperLoaded = false;
+  state.paper = null;
+  state.paperError = false;
+  state.discHistoryLoaded = false;
+  state.discHistory = [];
+  await loadDashboard(state.ticker, state.aiOnly);
+  if (state.tab === "paper" || state.tab === "discovery") await ensureTabData(state.tab);
+}
+
+function flushPendingRefresh() {
+  if (!state.pendingVersion || isUserEditing()) return;
+  const pending = state.pendingVersion;
+  state.pendingVersion = null;
+  scheduleServerRefresh(pending === "pending" ? null : pending);
+}
+
+document.addEventListener("pointerdown", () => { state.pointerDown = true; }, true);
+document.addEventListener("pointerup", () => {
+  state.pointerDown = false;
+  setTimeout(flushPendingRefresh, 0);
+}, true);
+document.addEventListener("pointercancel", () => {
+  state.pointerDown = false;
+  setTimeout(flushPendingRefresh, 0);
+}, true);
+document.addEventListener("focusout", () => setTimeout(flushPendingRefresh, 0), true);
+
+let eventSource = null;
+let reconnectTimer = null;
+let helloCount = 0;
+let serverRefreshTimer = null;
+
+function scheduleServerRefresh(version) {
+  if (serverRefreshTimer) return;
+  serverRefreshTimer = setTimeout(async () => {
+    serverRefreshTimer = null;
+    try { await refreshAfterServerChange(version); } catch { /* next event retries */ }
+  }, 120);
+}
+
+function connectEvents() {
+  if (typeof EventSource === "undefined") return;
+  if (eventSource) {
+    try { eventSource.close(); } catch { /* ignore */ }
+  }
+  eventSource = new EventSource("/api/events");
+  eventSource.onopen = () => {
+    state.live = true;
+    updateLivePill();
+  };
+  eventSource.onerror = () => {
+    state.live = false;
+    updateLivePill();
+    try { eventSource.close(); } catch { /* ignore */ }
+    eventSource = null;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connectEvents, 4000);
+  };
+  eventSource.addEventListener("hello", (ev) => {
+    state.live = true;
+    updateLivePill();
+    let d = {};
+    try { d = JSON.parse(ev.data); } catch { d = {}; }
+    helloCount += 1;
+    if (helloCount === 1) {
+      if (d.version) state.version = d.version;
+      refreshBudget();
+    } else if (state.data) {
+      // Reconnected after a drop: resync missed changes + budget.
+      refreshBudget();
+      refreshAfterServerChange(d.version).catch(() => {});
+    }
+  });
+  eventSource.addEventListener("budget", (ev) => {
+    let d = {};
+    try { d = JSON.parse(ev.data); } catch { d = {}; }
+    if (d.version) state.version = d.version;
+    if (d.budget) renderBudget(d.budget);
+    else refreshBudget();
+  });
+  eventSource.addEventListener("data", (ev) => {
+    let d = {};
+    try { d = JSON.parse(ev.data); } catch { d = {}; }
+    if (d.version && (d.version === state.version || d.version === state.pendingVersion)) return;
+    scheduleServerRefresh(d.version);
+  });
 }
 
 function saveDiscoveryState() {
@@ -1511,11 +1843,12 @@ async function runDiscoveryScan() {
       state.discHistory = state.aiOnly
         ? state.discovery.history.filter((h) => h.model_slug && h.model_slug !== "stub")
         : state.discovery.history;
+      state.discHistoryLoaded = true;
     }
     const queued = state.discovery.predictions_recorded ?? 0;
     const dup = state.discovery.predictions_duplicate ?? 0;
     toast(`Discovery scan complete (${state.discovery.saved_count ?? 0} idea(s) logged, ${queued} prediction(s) queued for 5d scoring${dup ? `, ${dup} already recorded` : ""}).`);
-    await loadDashboard(state.ticker, state.aiOnly);
+    await loadDashboard(state.ticker, state.aiOnly, { force: true });
     return;
   } catch (err) {
     toast("Scan failed: " + err);
@@ -1524,30 +1857,43 @@ async function runDiscoveryScan() {
 }
 
 async function runDCF() {
-  const resp = await fetch("/api/dcf", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ticker: state.ticker,
-      growth_rate: state.dcf.growth,
-      discount_rate: state.dcf.discount,
-      terminal_growth_rate: state.dcf.terminal,
-    }),
-  });
-  state.dcfResult = await resp.json();
-  renderMain();
+  state.dcfBusy = true;
+  if (state.tab === "dcf") renderActive();
+  try {
+    const resp = await fetch("/api/dcf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ticker: state.ticker,
+        growth_rate: state.dcf.growth,
+        discount_rate: state.dcf.discount,
+        terminal_growth_rate: state.dcf.terminal,
+      }),
+    });
+    state.dcfResult = await resp.json();
+  } catch (err) {
+    state.dcfResult = { error: String(err) };
+  } finally {
+    state.dcfBusy = false;
+  }
+  if (state.tab === "dcf") renderActive();
 }
 
 document.getElementById("tabBar").querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.onclick = () => {
+  btn.onclick = async () => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     state.tab = btn.dataset.tab;
-    renderMain();
+    renderActive();
+    if (state.tab === "paper" || state.tab === "discovery") await ensureTabData(state.tab);
   };
 });
 
-document.getElementById("aiOnlyToggle").onchange = (e) => loadDashboard(state.ticker, e.target.checked);
+document.getElementById("aiOnlyToggle").onchange = (e) => {
+  state.discHistoryLoaded = false;
+  state.discHistory = [];
+  loadDashboard(state.ticker, e.target.checked);
+};
 
 document.getElementById("tickerSearch").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.value.trim()) {
@@ -1561,7 +1907,7 @@ document.getElementById("themeToggle").onclick = () => {
   const next = html.getAttribute("data-theme") === "light" ? "dark" : "light";
   html.setAttribute("data-theme", next);
   document.getElementById("themeToggle").textContent = next === "light" ? "DARK" : "LIGHT";
-  document.getElementById("hudSub").textContent = `// HUD-V4.2 [${next.toUpperCase()} MODE] · US EQUITIES`;
+  setUpdatedLabel();
 };
 
 document.getElementById("analyzeBtn").onclick = async () => {
@@ -1585,7 +1931,7 @@ document.getElementById("analyzeBtn").onclick = async () => {
       if (st === "duplicate") toast(`${sym} already has a weekly call for the ${out.result?.session || "current"} cycle — no duplicate prediction recorded. ${sym} is in your tracked stocks.`);
       else if (st === "recorded") toast(`Analysis complete for ${sym} (recorded for ${out.result?.session || "latest session"}). ${sym} added to tracked stocks.`);
       else toast(`Analysis for ${sym} not accepted (${st}): ${out.result?.error || "see Run History for details"}`, 6500);
-      await loadDashboard(sym, state.aiOnly);
+      await loadDashboard(sym, state.aiOnly, { force: true });
     }
   } catch (err) {
     toast("Analysis error: " + err);
@@ -1618,8 +1964,26 @@ try {
   }
 } catch { /* ignore corrupt session state */ }
 loadDashboard("NVDA", null);
-setInterval(refreshBudget, 10000);
-window.addEventListener("focus", refreshBudget);
+if (typeof EventSource === "undefined") {
+  // Very old browser: fall back to the previous periodic budget/dashboard poll.
+  setInterval(() => {
+    refreshBudget();
+    if (state.data) loadDashboard(state.ticker, state.aiOnly);
+  }, 10000);
+} else {
+  connectEvents();
+  // Safety net: only polls when the SSE stream is currently down.
+  setInterval(() => {
+    if (state.live) return;
+    refreshBudget();
+    if (state.data) loadDashboard(state.ticker, state.aiOnly);
+  }, 60000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  refreshBudget();
+  if (state.data) loadDashboard(state.ticker, state.aiOnly);
+});
 </script>
 </body>
 </html>

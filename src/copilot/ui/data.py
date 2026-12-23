@@ -9,6 +9,9 @@ their outcomes, and running the fully offline demo (fixtures + stub LLM).
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -17,7 +20,7 @@ from typing import Any
 import pandas as pd
 
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
-from copilot.ingest.market_data import CSVProvider, YFinanceProvider
+from copilot.ingest.market_data import MarketDataError, normalize_prices
 from copilot.predict.contract import event_entry_session
 from copilot.predict.paper import paper_summary
 from copilot.predict.runner import (
@@ -57,6 +60,80 @@ class DashboardData:
     outcome_reviews: list[OutcomeReview] = field(default_factory=list)
 
 
+# --------------------------------------------------------------------------- #
+# Shared parsed price-frame cache
+# --------------------------------------------------------------------------- #
+#: Parsed CSV frames keyed by ``(resolved path, mtime_ns, size)``. The dashboard and
+#: momentum baseline both read the same fixture/yfinance CSVs on every request; caching
+#: the parsed frame avoids re-reading and re-normalizing dozens of files per payload.
+_PRICE_FRAME_CACHE: OrderedDict[tuple[str, int, int], pd.DataFrame] = OrderedDict()
+_PRICE_FRAME_LOCK = threading.Lock()
+_PRICE_FRAME_CACHE_MAX = 512
+
+
+def _cached_price_csv(path: Path) -> pd.DataFrame | None:
+    """Return a normalized price frame for ``path`` or ``None`` when missing/invalid."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _PRICE_FRAME_LOCK:
+        cached = _PRICE_FRAME_CACHE.get(key)
+        if cached is not None:
+            _PRICE_FRAME_CACHE.move_to_end(key)
+            return cached
+    try:
+        raw = pd.read_csv(path)
+        date_col = next((c for c in raw.columns if str(c).lower() in {"date", "datetime", "timestamp"}), None)
+        if date_col is None:
+            return None
+        raw[date_col] = pd.to_datetime(raw[date_col])
+        frame = normalize_prices(raw.set_index(date_col))
+    except (OSError, ValueError, KeyError, MarketDataError):
+        return None
+    with _PRICE_FRAME_LOCK:
+        _PRICE_FRAME_CACHE[key] = frame
+        _PRICE_FRAME_CACHE.move_to_end(key)
+        while len(_PRICE_FRAME_CACHE) > _PRICE_FRAME_CACHE_MAX:
+            _PRICE_FRAME_CACHE.popitem(last=False)
+    return frame
+
+
+def price_frame(ticker: str, settings: Settings | None = None) -> tuple[pd.DataFrame | None, str]:
+    """Latest locally available price frame for ``ticker`` (fixture CSV or offline cache).
+
+    Mirrors the previous provider logic: both sources are consulted and the frame with
+    the most recent session wins; the returned source is ``fixture``, ``cache`` or
+    ``unavailable``. Files are parsed once per ``(path, mtime, size)``.
+    """
+    settings = settings or get_settings()
+    sym = ticker.upper()
+    fixture = _cached_price_csv(settings.fixtures_dir / "prices" / f"{sym}.csv")
+    cached = _cached_price_csv(settings.cache_dir / "prices" / f"{sym}.csv")
+    frame: pd.DataFrame | None = None
+    source = "unavailable"
+    if fixture is not None and len(fixture):
+        frame, source = fixture, "fixture"
+    if cached is not None and len(cached) and (frame is None or cached.index[-1] >= frame.index[-1]):
+        frame, source = cached, "cache"
+    return frame, source
+
+
+def price_series(ticker: str, settings: Settings | None = None, *, max_bars: int = 45) -> dict[str, Any]:
+    """Recent adjusted closes for sparklines and the trajectory chart."""
+    frame, source = price_frame(ticker, settings)
+    if frame is None or len(frame) == 0:
+        return {"ticker": ticker, "sessions": [], "closes": [], "source": "unavailable"}
+    tail = frame.tail(max_bars)
+    return {
+        "ticker": ticker,
+        "sessions": [ts.date().isoformat() for ts in tail.index],
+        "closes": [round(float(v), 2) for v in tail["close"]],
+        "source": source,
+    }
+
+
 def _momentum_prices(tickers: list[str], settings: Settings) -> dict[str, pd.DataFrame] | None:
     """Local CSV prices for the momentum baseline; ``None`` when no history is available.
 
@@ -65,22 +142,10 @@ def _momentum_prices(tickers: list[str], settings: Settings) -> dict[str, pd.Dat
     """
     if not tickers:
         return None
-    fixture_provider = CSVProvider(settings.fixtures_dir / "prices")
-    cache_provider = YFinanceProvider(settings=settings, offline=True)
     out: dict[str, pd.DataFrame] = {}
     for ticker in tickers:
-        frame: pd.DataFrame | None = None
-        try:
-            frame = fixture_provider.get_prices(ticker)
-        except Exception:  # noqa: BLE001 — cache/fallback may still have data
-            frame = None
-        try:
-            cached = cache_provider.get_prices(ticker)
-        except Exception:  # noqa: BLE001 — baseline is optional
-            cached = None
-        if cached is not None and len(cached) > 0 and (frame is None or cached.index[-1] >= frame.index[-1]):
-            frame = cached
-        if frame is not None and len(frame) > 0:
+        frame, _source = price_frame(ticker, settings)
+        if frame is not None and len(frame):
             out[ticker] = frame
     return out or None
 
@@ -138,7 +203,12 @@ def _is_stub_run(run: ResearchRunRecord) -> bool:
     return run.model_slug == "stub" or bool((run.memo.model_meta or {}).get("stub"))
 
 
-def filter_ai_only(data: DashboardData, settings: Settings | None = None) -> DashboardData:
+def filter_ai_only(
+    data: DashboardData,
+    settings: Settings | None = None,
+    *,
+    prices_by_ticker: Mapping[str, pd.DataFrame] | None = None,
+) -> DashboardData:
     """Return a copy of ``data`` containing only non-stub AI runs, predictions, and outcomes."""
     if not data.exists:
         return data
@@ -150,11 +220,12 @@ def filter_ai_only(data: DashboardData, settings: Settings | None = None) -> Das
     ai_outcomes = [o for o in data.outcomes if o.prediction_id in ai_pred_ids]
     ai_reviews = [r for r in data.outcome_reviews if r.prediction_id in ai_pred_ids]
 
-    outcomes_by_pred: dict[str, list[Outcome]] = {}
-    for outcome in ai_outcomes:
-        outcomes_by_pred.setdefault(outcome.prediction_id, []).append(outcome)
-    resolved_tickers = sorted({p.ticker for p in ai_predictions if p.prediction_id in outcomes_by_pred})
-    prices_by_ticker = _momentum_prices(resolved_tickers, settings)
+    if prices_by_ticker is None:
+        outcomes_by_pred: dict[str, list[Outcome]] = {}
+        for outcome in ai_outcomes:
+            outcomes_by_pred.setdefault(outcome.prediction_id, []).append(outcome)
+        resolved_tickers = sorted({p.ticker for p in ai_predictions if p.prediction_id in outcomes_by_pred})
+        prices_by_ticker = _momentum_prices(resolved_tickers, settings)
     cards = scorecards(ai_predictions, ai_outcomes, prices_by_ticker=prices_by_ticker)
 
     return DashboardData(
@@ -168,6 +239,207 @@ def filter_ai_only(data: DashboardData, settings: Settings | None = None) -> Das
         scorecards=cards,
         outcome_reviews=ai_reviews,
     )
+
+
+@dataclass
+class DashboardSnapshot:
+    """Web-server snapshot: slim run summaries + parsed predictions/outcomes + shared prices.
+
+    Unlike :class:`DashboardData` this never hydrates the heavy ``packet_json``/``memo_json``
+    research-run blobs for every row; the full run is fetched on demand for one ticker.
+    """
+
+    db_path: Path
+    exists: bool
+    run_summaries: list[dict[str, Any]] = field(default_factory=list)
+    predictions: list[Prediction] = field(default_factory=list)
+    outcomes: list[Outcome] = field(default_factory=list)
+    outcome_reviews: list[OutcomeReview] = field(default_factory=list)
+    prices_by_ticker: dict[str, pd.DataFrame] | None = None
+
+
+def load_dashboard_snapshot(
+    db_path: Path | str,
+    *,
+    settings: Settings | None = None,
+    run_limit: int = 500,
+) -> DashboardSnapshot:
+    """Lightweight dashboard load: summary research runs + small tables + cached prices."""
+    settings = settings or get_settings()
+    path = Path(db_path)
+    if not path.exists():
+        return DashboardSnapshot(db_path=path, exists=False)
+    store = CopilotStore(path)
+    summaries = store.list_research_run_summaries(limit=run_limit)
+    predictions = store.list_predictions()
+    outcomes = store.list_outcomes()
+    reviews = store.list_outcome_reviews()
+    outcomes_by_pred: dict[str, list[Outcome]] = {}
+    for outcome in outcomes:
+        outcomes_by_pred.setdefault(outcome.prediction_id, []).append(outcome)
+    resolved_tickers = sorted({p.ticker for p in predictions if p.prediction_id in outcomes_by_pred})
+    prices_by_ticker = _momentum_prices(resolved_tickers, settings)
+    return DashboardSnapshot(
+        db_path=path,
+        exists=True,
+        run_summaries=summaries,
+        predictions=predictions,
+        outcomes=outcomes,
+        outcome_reviews=reviews,
+        prices_by_ticker=prices_by_ticker,
+    )
+
+
+def ai_snapshot(snapshot: DashboardSnapshot) -> DashboardSnapshot:
+    """Filter a :class:`DashboardSnapshot` to non-stub AI runs/predictions/outcomes."""
+    if not snapshot.exists:
+        return snapshot
+    ai_predictions = [p for p in snapshot.predictions if p.model_slug and p.model_slug != "stub"]
+    ai_pred_ids = {p.prediction_id for p in ai_predictions}
+    return DashboardSnapshot(
+        db_path=snapshot.db_path,
+        exists=True,
+        run_summaries=[s for s in snapshot.run_summaries if not s.get("is_stub")],
+        predictions=ai_predictions,
+        outcomes=[o for o in snapshot.outcomes if o.prediction_id in ai_pred_ids],
+        outcome_reviews=[r for r in snapshot.outcome_reviews if r.prediction_id in ai_pred_ids],
+        prices_by_ticker=snapshot.prices_by_ticker,
+    )
+
+
+def snapshot_scorecards(snapshot: DashboardSnapshot) -> list[Scorecard]:
+    """Scorecards for a snapshot, reusing its shared momentum price frames."""
+    if not snapshot.exists:
+        return []
+    return scorecards(snapshot.predictions, snapshot.outcomes, prices_by_ticker=snapshot.prices_by_ticker)
+
+
+def engine_quality_from_summaries(
+    summaries: list[dict[str, Any]],
+    predictions: list[Prediction],
+    outcomes: list[Outcome],
+) -> dict[str, Any]:
+    """Same metrics as :func:`engine_quality_summary`, computed from slim run summaries."""
+    n_runs = len(summaries)
+    audit_pass_rate = sum(1 for r in summaries if r["audit"]["passed"]) / n_runs if n_runs else None
+    mean_numeric_pass_rate = sum(r["audit"]["pass_rate"] for r in summaries) / n_runs if n_runs else None
+    citation_complete_rate = (
+        sum(1 for r in summaries if not r["audit"]["missing_citations"] and not r["audit"]["invalid_citations"])
+        / n_runs
+        if n_runs
+        else None
+    )
+    metadata_ok_rate = sum(1 for r in summaries if r["audit"]["metadata_ok"]) / n_runs if n_runs else None
+    first_pass_rate = (
+        sum(
+            1
+            for r in summaries
+            if r["audit"]["passed"] and (r["audit_attempts"] or 1) == 1
+        )
+        / n_runs
+        if n_runs
+        else None
+    )
+    identity_runs = [r for r in summaries if r.get("identities_passed") is not None]
+    identity_pass_rate = (
+        sum(1 for r in identity_runs if r["identities_passed"]) / len(identity_runs)
+        if identity_runs
+        else None
+    )
+    costs = [r["cost_usd"] for r in summaries if r.get("cost_usd") is not None]
+    total_cost_usd = sum(costs) if costs else None
+
+    primary_horizons = {p.prediction_id: p.horizon_primary_days for p in predictions}
+    primary_outcomes = {
+        o.prediction_id: o for o in outcomes if primary_horizons.get(o.prediction_id) == o.horizon_days
+    }
+    n_predictions = len(predictions)
+    n_resolved_primary = len(primary_outcomes)
+    n_pending_primary = max(0, n_predictions - n_resolved_primary)
+    live_predictions = sum(1 for p in predictions if p.model_slug and p.model_slug != "stub")
+    stub_predictions = sum(1 for p in predictions if p.model_slug == "stub")
+
+    tickers = sorted({p.ticker for p in predictions} | {r["ticker"] for r in summaries})
+    by_ticker: list[dict[str, Any]] = []
+    for tkr in tickers:
+        t_preds = [p for p in predictions if p.ticker == tkr]
+        t_resolved = [(p, primary_outcomes[p.prediction_id]) for p in t_preds if p.prediction_id in primary_outcomes]
+        t_acc = (
+            sum(1 for p, o in t_resolved if p.direction == o.label) / len(t_resolved)
+            if t_resolved
+            else None
+        )
+        t_runs = [r for r in summaries if r["ticker"] == tkr]
+        t_audit = sum(1 for r in t_runs if r["audit"]["passed"]) / len(t_runs) if t_runs else None
+        t_num = sum(r["audit"]["pass_rate"] for r in t_runs) / len(t_runs) if t_runs else None
+        t_id_runs = [r for r in t_runs if r.get("identities_passed") is not None]
+        t_ident = (
+            sum(1 for r in t_id_runs if r["identities_passed"]) / len(t_id_runs) if t_id_runs else None
+        )
+        by_ticker.append(
+            {
+                "Ticker": tkr,
+                "Predictions": len(t_preds),
+                "Resolved (5d)": len(t_resolved),
+                "5d Accuracy": f"{t_acc:.1%}" if t_acc is not None else "n/a",
+                "Research runs": len(t_runs),
+                "Audit pass": f"{t_audit:.1%}" if t_audit is not None else "n/a",
+                "Numeric grounding": f"{t_num:.1%}" if t_num is not None else "n/a",
+                "Accounting identities": f"{t_ident:.1%}" if t_ident is not None else "n/a",
+            }
+        )
+
+    return {
+        "n_runs": n_runs,
+        "audit_pass_rate": audit_pass_rate,
+        "mean_numeric_pass_rate": mean_numeric_pass_rate,
+        "citation_complete_rate": citation_complete_rate,
+        "metadata_ok_rate": metadata_ok_rate,
+        "first_pass_rate": first_pass_rate,
+        "identity_pass_rate": identity_pass_rate,
+        "total_cost_usd": total_cost_usd,
+        "n_predictions": n_predictions,
+        "n_resolved_primary": n_resolved_primary,
+        "n_pending_primary": n_pending_primary,
+        "live_predictions": live_predictions,
+        "stub_predictions": stub_predictions,
+        "by_ticker": by_ticker,
+    }
+
+
+def runs_payload(summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run History rows for the HUD from slim research-run summaries."""
+    return [
+        {
+            "run_id": s["run_id"],
+            "ticker": s["ticker"],
+            "as_of_session": s["as_of_session"],
+            "series": s["series"] or "",
+            "status": s["status"],
+            "audit_passed": s["audit_passed"],
+            "pass_rate": s["audit"]["pass_rate"],
+            "attempts": s["audit_attempts"],
+            "model": s["model_slug"] or ("stub" if s["is_stub"] else "unknown"),
+            "prediction_id": s["prediction_id"] or "",
+            "warnings": list(s["audit"]["warnings"]),
+            "created_at": s["created_at"],
+        }
+        for s in summaries
+    ]
+
+
+def prediction_table_payload(
+    predictions: list[Prediction], outcomes: list[Outcome]
+) -> list[dict[str, Any]]:
+    """Join predictions/outcomes and add the HUD-only ``5d hit`` and ``Model`` fields."""
+    pred_by_id = {p.prediction_id: p for p in predictions}
+    rows: list[dict[str, Any]] = []
+    for row in prediction_table(predictions, outcomes):
+        p_obj = pred_by_id.get(row["Prediction ID"])
+        out5 = row.get("5d outcome", "pending")
+        hit5 = "pending" if out5 == "pending" else ("hit" if out5 == row["Call"] else "miss")
+        rows.append({**row, "5d hit": hit5, "Model": (p_obj.model_slug or "unknown") if p_obj else "unknown"})
+    return rows
 
 
 def latest_run(data: DashboardData, ticker: str) -> ResearchRunRecord | None:
@@ -821,8 +1093,11 @@ __all__ = [
     "RISK_ROW_SPEC",
     "TECHNICAL_ROW_SPEC",
     "DashboardData",
+    "DashboardSnapshot",
+    "ai_snapshot",
     "audit_flags",
     "demo_weekly_sessions",
+    "engine_quality_from_summaries",
     "engine_quality_summary",
     "filter_ai_only",
     "format_metric_value",
@@ -831,8 +1106,14 @@ __all__ = [
     "latest_event_entry",
     "latest_run",
     "load_dashboard",
+    "load_dashboard_snapshot",
     "prediction_table",
+    "prediction_table_payload",
+    "price_frame",
+    "price_series",
     "risk_rows",
     "run_offline_demo",
+    "runs_payload",
+    "snapshot_scorecards",
     "technical_rows",
 ]

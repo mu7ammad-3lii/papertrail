@@ -7,26 +7,45 @@ Run from the repository root (WSL)::
 Serves the custom HTML/CSS/SVG HUD at ``/`` and exposes read/action JSON
 endpoints backed directly by :class:`~copilot.storage.CopilotStore` and the
 deterministic Python engines.
+
+Performance notes
+-----------------
+* Research runs are listed from the slim SQLite summary columns; the full
+  ``packet_json``/``memo_json`` payload is hydrated only for the selected ticker's
+  latest run.
+* Wire payloads omit data the HUD never reads (golden-report case log, paper scan
+  ``ranking`` arrays) and are gzip-compressed with ETag revalidation.
+* A fingerprint-versioned in-memory cache (DB + reports + key-pool + price cache)
+  serves warm responses in microseconds; ``GET /api/events`` pushes a Server-Sent
+  Event whenever those fingerprints change.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
 import json
 import re
+import threading
+import time
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from copilot.agents.explorer import run_discovery
-from copilot.agents.llm import LLMClient, llm_budget_status
+from copilot.agents.llm import LLMClient, llm_budget_status, llm_state_path
 from copilot.config import DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.engines.screener import FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE, UNTRACKED_DISCOVERY_UNIVERSE
 from copilot.engines.valuation import capital_metrics, discounted_cash_flow
@@ -44,7 +63,49 @@ from copilot.ui import data as ui_data
 
 STATIC_DIR = Path(__file__).parent / "static"
 
+#: Polling cadence for the shared SSE watcher and keepalive heartbeat.
+_SSE_POLL_INTERVAL = 1.0
+_SSE_HEARTBEAT_INTERVAL = 15.0
 
+#: Small lazy TTL-free caches (all keyed by file fingerprints, so correctness never
+#: depends on them: a stale entry is simply unreachable after any watched file changes).
+_CACHE_LOCK = threading.RLock()
+_BASE_CACHE_MAX = 4
+_PAYLOAD_CACHE_MAX = 64
+_PAPER_CACHE_MAX = 8
+_BUDGET_CACHE_MAX = 4
+_BASE_CACHE: OrderedDict[tuple[Any, ...], _BaseSnapshot] = OrderedDict()
+_PAYLOAD_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_PAPER_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_BUDGET_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+
+def _lru_get(cache: OrderedDict[Any, Any], key: Any) -> Any:
+    value = cache.get(key)
+    if value is not None:
+        cache.move_to_end(key)
+    return value
+
+
+def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any, maxsize: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > maxsize:
+        cache.popitem(last=False)
+
+
+def _invalidate_caches() -> None:
+    """Drop snapshot/payload caches after an in-process write (fingerprints also change)."""
+    with _CACHE_LOCK:
+        _BASE_CACHE.clear()
+        _PAYLOAD_CACHE.clear()
+        _PAPER_CACHE.clear()
+        _BUDGET_CACHE.clear()
+
+
+# --------------------------------------------------------------------------- #
+# Run serialization
+# --------------------------------------------------------------------------- #
 def _is_stub_run(run: ResearchRunRecord) -> bool:
     return run.model_slug == "stub" or bool((run.memo.model_meta or {}).get("stub"))
 
@@ -134,35 +195,8 @@ def _serialize_run(run: ResearchRunRecord) -> dict[str, Any]:
 
 
 def _load_price_series(ticker: str, settings: Settings, *, max_bars: int = 45) -> dict[str, Any]:
-    """Load recent adjusted closes for sparklines and the trajectory chart."""
-    frame = None
-    source = "fixture"
-    try:
-        provider = CSVProvider(settings.fixtures_dir / "prices")
-        frame = provider.get_prices(ticker)
-    except Exception:  # noqa: BLE001 — fall back to yfinance cache
-        frame = None
-
-    try:
-        yf = YFinanceProvider(settings=settings, offline=True)
-        cached = yf.get_prices(ticker)
-        if cached is not None and len(cached) > 0:
-            if frame is None or cached.index[-1] >= frame.index[-1]:
-                frame = cached
-                source = "cache"
-    except Exception:  # noqa: BLE001 — keep fixture fallback
-        pass
-
-    if frame is None or len(frame) == 0:
-        return {"ticker": ticker, "sessions": [], "closes": [], "source": "unavailable"}
-
-    tail = frame.tail(max_bars)
-    return {
-        "ticker": ticker,
-        "sessions": [ts.date().isoformat() for ts in tail.index],
-        "closes": [round(float(v), 2) for v in tail["close"]],
-        "source": source,
-    }
+    """Load recent adjusted closes from the shared cached price frames."""
+    return ui_data.price_series(ticker, settings, max_bars=max_bars)
 
 
 def _golden_report(settings: Settings) -> dict[str, Any] | None:
@@ -175,41 +209,265 @@ def _golden_report(settings: Settings) -> dict[str, Any] | None:
         return None
 
 
-def _build_dashboard_payload(
-    ticker: str,
-    *,
-    ai_only: bool,
-    db_path: str | None = None,
-    settings: Settings | None = None,
-) -> dict[str, Any]:
-    settings = settings or get_settings()
-    chosen_db = db_path or str(settings.db_path)
-    ticker = ticker.upper()
-    raw_data = ui_data.load_dashboard(chosen_db, ticker=ticker, settings=settings)
+def _golden_summary(settings: Settings) -> dict[str, Any] | None:
+    """Only the five scalars the HUD renders (the full report is 60 KB of unused cases/logs)."""
+    report = _golden_report(settings)
+    if not isinstance(report, dict):
+        return None
+    return {
+        "targets_met": report.get("targets_met"),
+        "n_cases": report.get("n_cases"),
+        "statement_pass_rate": report.get("statement_pass_rate"),
+        "numeric_grounding_pass_rate": report.get("numeric_grounding_pass_rate"),
+        "pit_pass_rate": report.get("pit_pass_rate"),
+    }
 
-    has_ai_data = any(p.model_slug and p.model_slug != "stub" for p in raw_data.predictions) or any(
-        not _is_stub_run(r) for r in (raw_data.all_runs or raw_data.runs)
+
+# --------------------------------------------------------------------------- #
+# File fingerprints (stale-cache detection + SSE change detection)
+# --------------------------------------------------------------------------- #
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _dir_sig(path: Path) -> tuple[int, int, int] | None:
+    """Directory signature: entry count + newest mtime + largest size (flat dirs)."""
+    try:
+        children = list(path.iterdir())
+    except OSError:
+        return None
+    count = 0
+    newest = 0
+    largest = 0
+    for child in children:
+        try:
+            st = child.stat()
+        except OSError:
+            continue
+        count += 1
+        newest = max(newest, st.st_mtime_ns)
+        largest = max(largest, st.st_size)
+    return (count, newest, largest)
+
+
+def _raw_fingerprints(settings: Settings, db_path: str | None = None) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    chosen_db = Path(db_path or settings.db_path)
+    db_str = str(chosen_db)
+    data = (
+        _stat_sig(chosen_db),
+        _stat_sig(Path(db_str + "-journal")),
+        _stat_sig(Path(db_str + "-wal")),
+        _stat_sig(Path(db_str + "-shm")),
+        _dir_sig(settings.data_dir / "reports"),
+        _stat_sig(settings.data_dir / "reports" / "golden_eval.json"),
+        _dir_sig(settings.fixtures_dir / "prices"),
+        _dir_sig(settings.cache_dir / "prices"),
     )
-    data = ui_data.filter_ai_only(raw_data, settings=settings) if ai_only else raw_data
-    all_runs = data.all_runs or data.runs
-    eq = ui_data.engine_quality_summary(all_runs, data.predictions, data.outcomes)
+    budget = (
+        _stat_sig(llm_state_path(settings)),
+        _stat_sig(settings.data_dir / "logs" / "llm_calls.jsonl"),
+    )
+    return data, budget
 
-    provider = settings.active_llm_provider
-    has_key = settings.has_llm_key
-    provider_model = settings.gemini_model_cheap if provider == "google" else settings.openrouter_model_cheap
-    provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
-    budget = llm_budget_status(settings)
 
-    # Tracked stocks: the fixed watchlist plus any ticker added by Deep Analyze
-    # (a weekly_primary call makes a Discovery name tracked automatically).
-    store = CopilotStore(chosen_db) if raw_data.exists else None
-    tracked = tracked_tickers(store)
+def _fingerprint_version(data_fp: tuple[Any, ...], budget_fp: tuple[Any, ...]) -> str:
+    digest = hashlib.sha1(f"{data_fp!r}:{budget_fp!r}".encode()).hexdigest()
+    return digest[:16]
+
+
+@dataclass
+class _Fingerprints:
+    data: tuple[Any, ...]
+    budget: tuple[Any, ...]
+    version: str
+
+
+def _fingerprints(settings: Settings, db_path: str | None = None) -> _Fingerprints:
+    data_fp, budget_fp = _raw_fingerprints(settings, db_path)
+    return _Fingerprints(data=data_fp, budget=budget_fp, version=_fingerprint_version(data_fp, budget_fp))
+
+
+def _budget_keys_sig(settings: Settings) -> str:
+    return hashlib.sha1("|".join(settings.active_llm_keys).encode("utf-8")).hexdigest()[:12]
+
+
+def _budget_settings_sig(settings: Settings) -> tuple[Any, ...]:
+    return (
+        settings.active_llm_provider,
+        settings.llm_stub_mode,
+        settings.has_llm_key,
+        _budget_keys_sig(settings),
+        settings.gemini_model_cheap,
+        settings.openrouter_model_cheap,
+        settings.llm_rpm_limit,
+        settings.llm_tpm_limit,
+        settings.llm_rpd_limit,
+    )
+
+
+def _payload_settings_sig(settings: Settings) -> tuple[Any, ...]:
+    return (
+        settings.active_llm_provider,
+        settings.llm_stub_mode,
+        settings.has_llm_key,
+        _budget_keys_sig(settings),
+        settings.account_equity,
+        settings.risk_per_trade,
+        settings.max_position_pct,
+        settings.gemini_model_cheap,
+        settings.openrouter_model_cheap,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Versioned snapshot + payload cache
+# --------------------------------------------------------------------------- #
+@dataclass
+class _BaseSnapshot:
+    """DB-derived dashboard ingredients for one data fingerprint (ticker-independent)."""
+
+    db_path: str
+    snapshot: ui_data.DashboardSnapshot
+    store: CopilotStore | None
+    default_ai_only: bool
+    has_ai_data: bool
+    summaries_all: list[dict[str, Any]]
+    summaries_ai: list[dict[str, Any]]
+    predictions_all: list[Any]
+    predictions_ai: list[Any]
+    scorecards_json_all: list[dict[str, Any]]
+    scorecards_json_ai: list[dict[str, Any]]
+    runs_all: list[dict[str, Any]]
+    runs_ai: list[dict[str, Any]]
+    eq_all: dict[str, Any]
+    eq_ai: dict[str, Any]
+    pred_table_all: list[dict[str, Any]]
+    pred_table_ai: list[dict[str, Any]]
+    tracked: list[str]
+    golden_summary: dict[str, Any] | None
+    discovery_history_all: list[dict[str, Any]]
+    discovery_history_ai: list[dict[str, Any]]
+    memory_cache: dict[tuple[str, str], dict[str, Any] | None] = field(default_factory=dict)
+    latest_run_cache: dict[tuple[str, bool], ResearchRunRecord | None] = field(default_factory=dict)
+    serialized_run_cache: dict[tuple[str, bool], dict[str, Any] | None] = field(default_factory=dict)
+    watchlist_cache: dict[bool, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+def _base_key(resolved_db: str, settings: Settings, data_fp: tuple[Any, ...]) -> tuple[Any, ...]:
+    return (
+        resolved_db,
+        data_fp,
+        str(settings.data_dir),
+        str(settings.fixtures_dir),
+        str(settings.cache_dir),
+    )
+
+
+def _build_base(resolved_db: str, settings: Settings) -> _BaseSnapshot:
+    snap = ui_data.load_dashboard_snapshot(resolved_db, settings=settings)
+    store = CopilotStore(Path(resolved_db)) if snap.exists else None
+    ai = ui_data.ai_snapshot(snap)
+    summaries_all = snap.run_summaries
+    summaries_ai = ai.run_summaries
+    default_ai_only = any(p.model_slug and p.model_slug != "stub" for p in snap.predictions)
+    has_ai_data = default_ai_only or any(not s.get("is_stub") for s in summaries_all)
+    disc_all: list[dict[str, Any]] = []
+    disc_ai: list[dict[str, Any]] = []
+    if store is not None:
+        idea_rows = store.list_discovery_ideas(limit=100)
+        disc_all = [r.model_dump(mode="json") for r in idea_rows]
+        disc_ai = [r.model_dump(mode="json") for r in idea_rows if r.model_slug and r.model_slug != "stub"]
+    return _BaseSnapshot(
+        db_path=resolved_db,
+        snapshot=snap,
+        store=store,
+        default_ai_only=default_ai_only,
+        has_ai_data=has_ai_data,
+        summaries_all=summaries_all,
+        summaries_ai=summaries_ai,
+        predictions_all=snap.predictions,
+        predictions_ai=ai.predictions,
+        scorecards_json_all=[sc.model_dump(mode="json") for sc in ui_data.snapshot_scorecards(snap)],
+        scorecards_json_ai=[sc.model_dump(mode="json") for sc in ui_data.snapshot_scorecards(ai)],
+        runs_all=ui_data.runs_payload(summaries_all),
+        runs_ai=ui_data.runs_payload(summaries_ai),
+        eq_all=ui_data.engine_quality_from_summaries(summaries_all, snap.predictions, snap.outcomes),
+        eq_ai=ui_data.engine_quality_from_summaries(summaries_ai, ai.predictions, ai.outcomes),
+        pred_table_all=ui_data.prediction_table_payload(snap.predictions, snap.outcomes),
+        pred_table_ai=ui_data.prediction_table_payload(ai.predictions, ai.outcomes),
+        tracked=list(tracked_tickers(store)) if store is not None else list(DEFAULT_WATCHLIST),
+        golden_summary=_golden_summary(settings),
+        discovery_history_all=disc_all,
+        discovery_history_ai=disc_ai,
+    )
+
+
+def _get_base_locked(resolved_db: str, settings: Settings, data_fp: tuple[Any, ...]) -> _BaseSnapshot:
+    key = _base_key(resolved_db, settings, data_fp)
+    base = _lru_get(_BASE_CACHE, key)
+    if base is None:
+        base = _build_base(resolved_db, settings)
+        _lru_put(_BASE_CACHE, key, base, _BASE_CACHE_MAX)
+    return base
+
+
+def _base_for_request(settings: Settings, db_path: str | None = None) -> _BaseSnapshot:
+    resolved = db_path or str(settings.db_path)
+    fp = _fingerprints(settings, resolved)
+    with _CACHE_LOCK:
+        return _get_base_locked(resolved, settings, fp.data)
+
+
+def _base_latest_run(base: _BaseSnapshot, ticker: str, ai_only: bool) -> ResearchRunRecord | None:
+    key = (ticker.upper(), ai_only)
+    if key not in base.latest_run_cache:
+        record: ResearchRunRecord | None = None
+        if base.store is not None:
+            summaries = base.summaries_ai if ai_only else base.summaries_all
+            run_id = next((s["run_id"] for s in summaries if s["ticker"] == ticker.upper()), None)
+            if run_id:
+                record = base.store.get_research_run(run_id)
+        base.latest_run_cache[key] = record
+    return base.latest_run_cache[key]
+
+
+def _base_serialized_run(base: _BaseSnapshot, ticker: str, ai_only: bool) -> dict[str, Any] | None:
+    key = (ticker.upper(), ai_only)
+    if key not in base.serialized_run_cache:
+        record = _base_latest_run(base, ticker, ai_only)
+        base.serialized_run_cache[key] = _serialize_run(record) if record is not None else None
+    return base.serialized_run_cache[key]
+
+
+def _base_memory(base: _BaseSnapshot, ticker: str) -> dict[str, Any] | None:
+    today = date.today()
+    key = (ticker.upper(), today.isoformat())
+    if key not in base.memory_cache:
+        if base.store is None:
+            base.memory_cache[key] = None
+        else:
+            base.memory_cache[key] = build_memory_digest(
+                base.store,
+                ticker=ticker.upper(),
+                series=PRIMARY_SERIES,
+                as_of_session=today,
+            )
+    return base.memory_cache[key]
+
+
+def _base_watchlist(base: _BaseSnapshot, ai_only: bool, settings: Settings) -> list[dict[str, Any]]:
+    cached = base.watchlist_cache.get(ai_only)
+    if cached is not None:
+        return cached
+    preds = base.predictions_ai if ai_only else base.predictions_all
     base_watchlist = {t.upper() for t in DEFAULT_WATCHLIST}
-
-    # Watchlist summary strip (with sparklines + latest prediction status).
     watchlist_items: list[dict[str, Any]] = []
-    for sym in tracked:
-        sym_preds = [p for p in data.predictions if p.ticker == sym and p.series == "weekly_primary"]
+    for sym in base.tracked:
+        sym_preds = [p for p in preds if p.ticker == sym and p.series == "weekly_primary"]
         latest_p = max(sym_preds, key=lambda p: (p.as_of_session, p.created_at)) if sym_preds else None
         series = _load_price_series(sym, settings, max_bars=22)
         closes = series["closes"]
@@ -229,9 +487,42 @@ def _build_dashboard_payload(
                 "as_of_session": latest_p.as_of_session.isoformat() if latest_p else None,
             }
         )
+    base.watchlist_cache[ai_only] = watchlist_items
+    return watchlist_items
+
+
+def _budget_for_request(settings: Settings, budget_fp: tuple[Any, ...]) -> tuple[dict[str, Any], bool]:
+    key = (budget_fp, _budget_settings_sig(settings))
+    cached = _lru_get(_BUDGET_CACHE, key)
+    if cached is not None:
+        return cached, True
+    payload = llm_budget_status(settings)
+    _lru_put(_BUDGET_CACHE, key, payload, _BUDGET_CACHE_MAX)
+    return payload, False
+
+
+def _build_payload_from_base(
+    base: _BaseSnapshot,
+    ticker: str,
+    *,
+    ai_only: bool,
+    settings: Settings,
+    budget: dict[str, Any],
+) -> dict[str, Any]:
+    ticker = ticker.upper()
+    preds = base.predictions_ai if ai_only else base.predictions_all
+    scores = base.scorecards_json_ai if ai_only else base.scorecards_json_all
+    runs = base.runs_ai if ai_only else base.runs_all
+    eq = base.eq_ai if ai_only else base.eq_all
+    predictions_table = base.pred_table_ai if ai_only else base.pred_table_all
+
+    provider = settings.active_llm_provider
+    has_key = settings.has_llm_key
+    provider_model = settings.gemini_model_cheap if provider == "google" else settings.openrouter_model_cheap
+    provider_name = "Google AI Studio" if provider == "google" else "OpenRouter"
 
     # Latest prediction for the selected ticker.
-    ticker_preds = [p for p in data.predictions if p.ticker == ticker and p.series == "weekly_primary"]
+    ticker_preds = [p for p in preds if p.ticker == ticker and p.series == "weekly_primary"]
     latest_pred = max(ticker_preds, key=lambda p: (p.as_of_session, p.created_at)) if ticker_preds else None
     pred_dict = None
     if latest_pred is not None:
@@ -249,40 +540,15 @@ def _build_dashboard_payload(
             "model_slug": latest_pred.model_slug or "unknown",
         }
 
-    # Enriched predictions table.
-    pred_by_id = {p.prediction_id: p for p in data.predictions}
-    predictions_table = []
-    for row in ui_data.prediction_table(data.predictions, data.outcomes):
-        p_obj = pred_by_id.get(row["Prediction ID"])
-        out5 = row.get("5d outcome", "pending")
-        hit5 = "pending" if out5 == "pending" else ("hit" if out5 == row["Call"] else "miss")
-        predictions_table.append(
-            {
-                **row,
-                "5d hit": hit5,
-                "Model": (p_obj.model_slug or "unknown") if p_obj else "unknown",
-            }
-        )
-
-    latest_run_obj = ui_data.latest_run(data, ticker)
-    scores_list = [sc.model_dump(mode="json") for sc in data.scorecards]
-    primary_sc = next((sc for sc in data.scorecards if sc.series == "weekly_primary" and sc.horizon_days == 5), None)
-    memory = (
-        build_memory_digest(
-            store or CopilotStore(chosen_db),
-            ticker=ticker,
-            series=PRIMARY_SERIES,
-            as_of_session=date.today(),
-        )
-        if raw_data.exists
-        else None
+    primary_sc = next(
+        (sc for sc in scores if sc.get("series") == "weekly_primary" and sc.get("horizon_days") == 5),
+        None,
     )
-
     return {
         "ticker": ticker,
-        "db_path": str(chosen_db),
+        "db_path": base.db_path,
         "ai_only": ai_only,
-        "has_ai_data": has_ai_data,
+        "has_ai_data": base.has_ai_data,
         "system": {
             "provider": provider_name,
             "model": provider_model,
@@ -296,39 +562,69 @@ def _build_dashboard_payload(
             "live": len(UNTRACKED_DISCOVERY_UNIVERSE),
             "fixture": len(FIXTURE_UNTRACKED_DISCOVERY_UNIVERSE),
         },
-        "watchlist": watchlist_items,
-        "tracked_tickers": list(tracked),
+        "watchlist": _base_watchlist(base, ai_only, settings),
+        "tracked_tickers": list(base.tracked),
         "latest_prediction": pred_dict,
-        "latest_run": _serialize_run(latest_run_obj) if latest_run_obj else None,
+        "latest_run": _base_serialized_run(base, ticker, ai_only),
         "prices": _load_price_series(ticker, settings, max_bars=45),
         "engine_quality": eq,
-        "primary_brier": primary_sc.brier if primary_sc else None,
+        "primary_brier": primary_sc.get("brier") if primary_sc else None,
         "predictions_table": predictions_table,
-        "scorecards": scores_list,
-        "memory": memory,
-        "golden_report": _golden_report(settings),
-        "runs": [
-            {
-                "run_id": r.run_id,
-                "ticker": r.ticker,
-                "as_of_session": r.as_of_session.isoformat(),
-                "series": r.series or "",
-                "status": r.status,
-                "audit_passed": r.audit_passed,
-                "pass_rate": r.audit.pass_rate,
-                "attempts": r.audit_attempts,
-                "model": r.model_slug or ("stub" if _is_stub_run(r) else "unknown"),
-                "prediction_id": r.prediction_id or "",
-                "warnings": list(r.audit.warnings),
-                "created_at": r.created_at.isoformat(timespec="seconds"),
-            }
-            for r in all_runs
-        ],
+        "scorecards": scores,
+        "memory": _base_memory(base, ticker),
+        "golden_report": base.golden_summary,
+        "runs": runs,
     }
 
 
-async def index(request: Request) -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+def _dashboard_request(
+    ticker: str,
+    ai_only_raw: str | None,
+    db_path: str | None,
+    settings: Settings,
+) -> tuple[dict[str, Any], str, bool]:
+    """Return ``(payload, version, cache_hit)`` for one dashboard request."""
+    resolved_db = db_path or str(settings.db_path)
+    fp = _fingerprints(settings, resolved_db)
+    base_key = _base_key(resolved_db, settings, fp.data)
+    with _CACHE_LOCK:
+        base = _lru_get(_BASE_CACHE, base_key)
+        if base is None:
+            base = _build_base(resolved_db, settings)
+            _lru_put(_BASE_CACHE, base_key, base, _BASE_CACHE_MAX)
+        if ai_only_raw is None:
+            ai_only = base.default_ai_only
+        else:
+            ai_only = ai_only_raw.lower() in {"1", "true", "yes"}
+        budget, _ = _budget_for_request(settings, fp.budget)
+        payload_key = (
+            base_key,
+            fp.version,
+            ticker.upper(),
+            ai_only,
+            date.today().isoformat(),
+            _payload_settings_sig(settings),
+        )
+        cached = _lru_get(_PAYLOAD_CACHE, payload_key)
+        if cached is not None:
+            return cached, fp.version, True
+        payload = _build_payload_from_base(base, ticker, ai_only=ai_only, settings=settings, budget=budget)
+        _lru_put(_PAYLOAD_CACHE, payload_key, payload, _PAYLOAD_CACHE_MAX)
+        return payload, fp.version, False
+
+
+def _build_dashboard_payload(
+    ticker: str,
+    *,
+    ai_only: bool,
+    db_path: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    settings = settings or get_settings()
+    payload, _version, _hit = _dashboard_request(
+        ticker, "1" if ai_only else "0", db_path, settings
+    )
+    return payload
 
 
 def _dashboard_payload_for_request(
@@ -337,23 +633,84 @@ def _dashboard_payload_for_request(
     db_path: str | None,
     settings: Settings,
 ) -> dict[str, Any]:
-    if ai_only_raw is None:
-        raw_check = ui_data.load_dashboard(db_path or settings.db_path, ticker=ticker, settings=settings)
-        ai_only = any(p.model_slug and p.model_slug != "stub" for p in raw_check.predictions)
-    else:
-        ai_only = ai_only_raw.lower() in {"1", "true", "yes"}
-    return _build_dashboard_payload(ticker, ai_only=ai_only, db_path=db_path, settings=settings)
+    payload, _version, _hit = _dashboard_request(ticker, ai_only_raw, db_path, settings)
+    return payload
 
 
-async def api_dashboard(request: Request) -> JSONResponse:
+# --------------------------------------------------------------------------- #
+# HTTP response helpers (ETag + gzip)
+# --------------------------------------------------------------------------- #
+def _etag(*parts: Any) -> str:
+    digest = hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()[:24]
+    return f'"{digest}"'
+
+
+def _etag_matches(request: Request, etag: str) -> bool:
+    header = request.headers.get("if-none-match")
+    if not header:
+        return False
+    candidates = [part.strip() for part in header.split(",")]
+    if "*" in candidates:
+        return True
+    bare = etag.removeprefix("W/").strip('"')
+    for candidate in candidates:
+        if candidate.removeprefix("W/").strip('"') == bare:
+            return True
+    return False
+
+
+def _conditional_json(
+    request: Request,
+    payload: Any,
+    *,
+    etag: str,
+    version: str,
+    hit: bool | None = None,
+) -> Response:
+    headers: dict[str, str] = {
+        "ETag": etag,
+        "Cache-Control": "no-cache",
+        "X-Data-Version": version,
+    }
+    if hit is not None:
+        headers["X-Cache"] = "HIT" if hit else "MISS"
+    if _etag_matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(payload, headers=headers)
+
+
+# --------------------------------------------------------------------------- #
+# Endpoints
+# --------------------------------------------------------------------------- #
+async def index(request: Request) -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+async def favicon(request: Request) -> Response:
+    return Response(status_code=204)
+
+
+async def api_dashboard(request: Request) -> Response:
     settings = get_settings()
     ticker = request.query_params.get("ticker", DEFAULT_WATCHLIST[0]).upper()
     ai_only_raw = request.query_params.get("ai_only")
     db_path = request.query_params.get("db")
-    payload = await run_in_threadpool(
-        _dashboard_payload_for_request, ticker, ai_only_raw, db_path, settings
+    payload, version, hit = await run_in_threadpool(
+        _dashboard_request, ticker, ai_only_raw, db_path, settings
     )
-    return JSONResponse(payload)
+    etag = _etag(
+        "dashboard",
+        version,
+        ticker,
+        payload["ai_only"],
+        db_path or "",
+        _payload_settings_sig(settings),
+    )
+    return _conditional_json(request, payload, etag=etag, version=version, hit=hit)
 
 
 async def api_llm_budget(request: Request) -> JSONResponse:
@@ -362,18 +719,51 @@ async def api_llm_budget(request: Request) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
+def _paper_request(
+    settings: Settings,
+    db_path: str | None,
+    include_ranking: bool,
+    full: bool,
+) -> tuple[dict[str, Any], str, bool]:
+    resolved = db_path or str(settings.db_path)
+    fp = _fingerprints(settings, resolved)
+    key = (resolved, fp.data, str(settings.data_dir), bool(include_ranking), bool(full))
+    with _CACHE_LOCK:
+        cached = _lru_get(_PAPER_CACHE, key)
+        if cached is not None:
+            return cached, fp.version, True
+        raw = ui_data.load_paper_data(resolved, settings=settings)
+        if full:
+            payload = raw
+        else:
+            payload = dict(raw)
+            scans = raw.get("scans", [])
+            if include_ranking:
+                payload["scans"] = list(scans)
+            else:
+                # Pool-scan ``ranking`` holds every screened name's full metrics dict
+                # (~168 KB for one scan); the HUD renders only the summary columns.
+                payload["scans"] = [
+                    {k: v for k, v in scan.items() if k != "ranking"} for scan in scans
+                ]
+            payload["call_attempts"] = list(raw.get("call_attempts", []))[-30:]
+        _lru_put(_PAPER_CACHE, key, payload, _PAPER_CACHE_MAX)
+        return payload, fp.version, False
+
+
 REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:md|json|pdf)$")
 
 
-async def api_paper(request: Request) -> JSONResponse:
+async def api_paper(request: Request) -> Response:
     settings = get_settings()
     db_path = request.query_params.get("db")
-    payload = await run_in_threadpool(
-        ui_data.load_paper_data,
-        db_path or settings.db_path,
-        settings=settings,
+    full = request.query_params.get("full", "0").lower() in {"1", "true", "yes"}
+    include_ranking = request.query_params.get("include_ranking", "0").lower() in {"1", "true", "yes"}
+    payload, version, hit = await run_in_threadpool(
+        _paper_request, settings, db_path, include_ranking, full
     )
-    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    etag = _etag("paper", version, full, include_ranking, db_path or "")
+    return _conditional_json(request, payload, etag=etag, version=version, hit=hit)
 
 
 async def api_report(request: Request) -> Response:
@@ -404,8 +794,9 @@ def _dcf_response(body: dict[str, Any], settings: Settings) -> JSONResponse:
     erp = float(body.get("equity_risk_premium", 0.05))
     debt_cost = float(body.get("pre_tax_cost_of_debt", 0.05))
 
-    data = ui_data.load_dashboard(settings.db_path, ticker=ticker, settings=settings)
-    run = ui_data.latest_run(data, ticker)
+    base = _base_for_request(settings)
+    with _CACHE_LOCK:
+        run = _base_latest_run(base, ticker, False)
     if run is None or run.packet.statement is None:
         return JSONResponse({"error": "No filed statement available for this ticker."}, status_code=400)
     stmt = run.packet.statement
@@ -515,6 +906,7 @@ def _discover_response(body: dict[str, Any], settings: Settings) -> JSONResponse
         scan_id=scan_id,
     )
     history = [r.model_dump(mode="json") for r in store.list_discovery_ideas(limit=50)]
+    _invalidate_caches()
     return JSONResponse(
         {
             "report": report.model_dump(mode="json"),
@@ -537,19 +929,35 @@ async def api_discover(request: Request) -> JSONResponse:
     return await run_in_threadpool(_discover_response, body, settings)
 
 
+def _discovery_history_request(
+    ai_only: bool, settings: Settings, db_path: str | None = None
+) -> tuple[list[dict[str, Any]], str, bool]:
+    resolved = db_path or str(settings.db_path)
+    fp = _fingerprints(settings, resolved)
+    if not Path(resolved).exists():
+        return [], fp.version, False
+    base_key = _base_key(resolved, settings, fp.data)
+    with _CACHE_LOCK:
+        existed = base_key in _BASE_CACHE
+        base = _get_base_locked(resolved, settings, fp.data)
+        ideas = base.discovery_history_ai if ai_only else base.discovery_history_all
+        return list(ideas), fp.version, existed
+
+
 def _discovery_history_response(ai_only: bool, settings: Settings) -> list[dict[str, Any]]:
-    store = CopilotStore(settings.db_path)
-    rows = store.list_discovery_ideas(limit=100)
-    if ai_only:
-        rows = [r for r in rows if r.model_slug and r.model_slug != "stub"]
-    return [r.model_dump(mode="json") for r in rows]
+    ideas, _version, _hit = _discovery_history_request(ai_only, settings)
+    return ideas
 
 
-async def api_discovery_history(request: Request) -> JSONResponse:
+async def api_discovery_history(request: Request) -> Response:
     settings = get_settings()
     ai_only = request.query_params.get("ai_only", "0").lower() in {"1", "true", "yes"}
-    ideas = await run_in_threadpool(_discovery_history_response, ai_only, settings)
-    return JSONResponse({"ideas": ideas})
+    db_path = request.query_params.get("db")
+    ideas, version, hit = await run_in_threadpool(
+        _discovery_history_request, ai_only, settings, db_path
+    )
+    etag = _etag("discovery_history", version, ai_only, db_path or "")
+    return _conditional_json(request, {"ideas": ideas}, etag=etag, version=version, hit=hit)
 
 
 def _analyze_response(ticker: str, settings: Settings) -> JSONResponse:
@@ -567,6 +975,7 @@ def _analyze_response(ticker: str, settings: Settings) -> JSONResponse:
         )
     except Exception as exc:  # noqa: BLE001 — surface live errors
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+    _invalidate_caches()
     return JSONResponse({"result": rows[0] if rows else {}})
 
 
@@ -582,6 +991,7 @@ def _demo_response(settings: Settings) -> JSONResponse:
         result = ui_data.run_offline_demo(CopilotStore(settings.db_path), settings=settings)
     except Exception as exc:  # noqa: BLE001 — surface demo errors
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+    _invalidate_caches()
     return JSONResponse({"ok": True, "n_predictions": result["n_predictions"], "n_resolved": result["n_resolved"]})
 
 
@@ -590,9 +1000,62 @@ async def api_demo(request: Request) -> JSONResponse:
     return await run_in_threadpool(_demo_response, settings)
 
 
+# --------------------------------------------------------------------------- #
+# Server-Sent Events
+# --------------------------------------------------------------------------- #
+def _sse_event(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
+async def _event_stream(request: Request, settings: Settings):
+    data_fp, budget_fp = await run_in_threadpool(_raw_fingerprints, settings)
+    version = _fingerprint_version(data_fp, budget_fp)
+    yield _sse_event("hello", {"version": version})
+    prev_data, prev_budget = data_fp, budget_fp
+    last_beat = time.monotonic()
+    while True:
+        if await request.is_disconnected():
+            break
+        await asyncio.sleep(_SSE_POLL_INTERVAL)
+        if await request.is_disconnected():
+            break
+        try:
+            cur_data, cur_budget = await run_in_threadpool(_raw_fingerprints, settings)
+        except Exception:  # noqa: BLE001 — keep the stream alive across transient stat errors
+            continue
+        if cur_data != prev_data:
+            prev_data = cur_data
+            version = _fingerprint_version(cur_data, cur_budget)
+            yield _sse_event("data", {"version": version})
+        if cur_budget != prev_budget:
+            prev_budget = cur_budget
+            version = _fingerprint_version(cur_data, cur_budget)
+            budget = await run_in_threadpool(llm_budget_status, settings)
+            yield _sse_event("budget", {"version": version, "budget": budget})
+        now = time.monotonic()
+        if now - last_beat >= _SSE_HEARTBEAT_INTERVAL:
+            last_beat = now
+            yield ": keepalive\n\n"
+
+
+async def api_events(request: Request) -> StreamingResponse:
+    settings = get_settings()
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
+    return StreamingResponse(
+        _event_stream(request, settings),
+        media_type="text/event-stream",
+        headers=headers,
+    )
+
+
 def create_app() -> Starlette:
     routes = [
         Route("/", index, methods=["GET"]),
+        Route("/favicon.ico", favicon, methods=["GET"]),
         Route("/api/dashboard", api_dashboard, methods=["GET"]),
         Route("/api/llm_budget", api_llm_budget, methods=["GET"]),
         Route("/api/paper", api_paper, methods=["GET"]),
@@ -602,8 +1065,16 @@ def create_app() -> Starlette:
         Route("/api/discovery_history", api_discovery_history, methods=["GET"]),
         Route("/api/analyze", api_analyze, methods=["POST"]),
         Route("/api/demo", api_demo, methods=["POST"]),
+        Route("/api/events", api_events, methods=["GET"]),
     ]
-    return Starlette(debug=False, routes=routes)
+    middleware = [
+        Middleware(
+            GZipMiddleware,
+            minimum_size=1024,
+            exclude_content_types=("text/event-stream",),
+        )
+    ]
+    return Starlette(debug=False, routes=routes, middleware=middleware)
 
 
 app = create_app()
@@ -616,7 +1087,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8502)
     args = parser.parse_args()
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

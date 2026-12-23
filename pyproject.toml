@@ -19,6 +19,8 @@ dependencies = [
     "yfinance>=0.2.40",
     "pandas-market-calendars>=4.4",
     "streamlit>=1.36",
+    "starlette>=0.37",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]

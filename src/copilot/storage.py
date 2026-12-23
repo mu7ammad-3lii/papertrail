@@ -883,6 +883,30 @@ class CopilotStore:
         with self._connect() as conn:
             self._insert_research_run(conn, run)
 
+    @staticmethod
+    def _row_to_research_run(row: sqlite3.Row) -> ResearchRunRecord:
+        return ResearchRunRecord(
+            run_id=row["run_id"],
+            ticker=row["ticker"],
+            as_of_session=date.fromisoformat(row["as_of_session"]),
+            series=row["series"],
+            prediction_id=row["prediction_id"],
+            status=row["status"],
+            created_at=_parse_dt(row["created_at"]),
+            audit_passed=bool(row["audit_passed"]),
+            audit_pass_rate=row["audit_pass_rate"],
+            audit_attempts=row["audit_attempts"],
+            model_slug=row["model_slug"],
+            generation_id=row["generation_id"],
+            cost_usd=row["cost_usd"],
+            packet=EvidencePacket.model_validate_json(row["packet_json"]),
+            memo=AgentMemo.model_validate_json(row["memo_json"]),
+            audit=AuditResult.model_validate_json(row["audit_json"]),
+            worker_analyses=json.loads(row["worker_analyses_json"] or "{}"),
+            bull_argument=json.loads(row["bull_json"]) if row["bull_json"] else None,
+            bear_argument=json.loads(row["bear_json"]) if row["bear_json"] else None,
+        )
+
     def list_research_runs(self, *, ticker: str | None = None, limit: int = 50) -> list[ResearchRunRecord]:
         """Most recent research runs first."""
         sql = "SELECT * FROM research_runs"
@@ -894,30 +918,72 @@ class CopilotStore:
         params.append(int(limit))
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        out: list[ResearchRunRecord] = []
+        return [self._row_to_research_run(row) for row in rows]
+
+    def get_research_run(self, run_id: str) -> ResearchRunRecord | None:
+        """Fetch one full research-run snapshot by id (``None`` when absent)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM research_runs WHERE run_id = ?", (run_id,)).fetchone()
+        return self._row_to_research_run(row) if row is not None else None
+
+    def list_research_run_summaries(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        """Lightweight research-run rows for list views (no full packet/memo validation).
+
+        Returns plain dicts with the summary columns plus the small audit facts the HUD's
+        engine-quality panel needs. ``packet_json`` is only mined for the tiny
+        ``audit.passed_checks`` list via SQLite JSON1, never loaded as a full model.
+        """
+        sql = (
+            "SELECT run_id, ticker, as_of_session, series, prediction_id, status, created_at, "
+            "audit_passed, audit_pass_rate, audit_attempts, model_slug, cost_usd, audit_json, "
+            "json_extract(memo_json, '$.model_meta.stub') AS memo_stub, "
+            "json_extract(packet_json, '$.audit.passed_checks') AS packet_audit_checks "
+            "FROM research_runs ORDER BY created_at DESC, run_id DESC LIMIT ?"
+        )
+        with self._connect() as conn:
+            rows = conn.execute(sql, (int(limit),)).fetchall()
+        out: list[dict[str, Any]] = []
         for row in rows:
-            out.append(
-                ResearchRunRecord(
-                    run_id=row["run_id"],
-                    ticker=row["ticker"],
-                    as_of_session=date.fromisoformat(row["as_of_session"]),
-                    series=row["series"],
-                    prediction_id=row["prediction_id"],
-                    status=row["status"],
-                    created_at=_parse_dt(row["created_at"]),
-                    audit_passed=bool(row["audit_passed"]),
-                    audit_pass_rate=row["audit_pass_rate"],
-                    audit_attempts=row["audit_attempts"],
-                    model_slug=row["model_slug"],
-                    generation_id=row["generation_id"],
-                    cost_usd=row["cost_usd"],
-                    packet=EvidencePacket.model_validate_json(row["packet_json"]),
-                    memo=AgentMemo.model_validate_json(row["memo_json"]),
-                    audit=AuditResult.model_validate_json(row["audit_json"]),
-                    worker_analyses=json.loads(row["worker_analyses_json"] or "{}"),
-                    bull_argument=json.loads(row["bull_json"]) if row["bull_json"] else None,
-                    bear_argument=json.loads(row["bear_json"]) if row["bear_json"] else None,
+            try:
+                audit_raw = json.loads(row["audit_json"] or "{}")
+            except (TypeError, ValueError):
+                audit_raw = {}
+            try:
+                passed_checks = json.loads(row["packet_audit_checks"] or "null")
+            except (TypeError, ValueError):
+                passed_checks = None
+            identity_ok: bool | None
+            if isinstance(passed_checks, list):
+                identity_ok = (
+                    "balance_sheet_identity" in passed_checks and "cash_flow_identity" in passed_checks
                 )
+            else:
+                identity_ok = None
+            out.append(
+                {
+                    "run_id": row["run_id"],
+                    "ticker": row["ticker"],
+                    "as_of_session": row["as_of_session"],
+                    "series": row["series"],
+                    "prediction_id": row["prediction_id"],
+                    "status": row["status"],
+                    "created_at": _parse_dt(row["created_at"]).isoformat(timespec="seconds"),
+                    "audit_passed": bool(row["audit_passed"]),
+                    "audit_pass_rate": row["audit_pass_rate"],
+                    "audit_attempts": row["audit_attempts"],
+                    "model_slug": row["model_slug"],
+                    "cost_usd": row["cost_usd"],
+                    "is_stub": row["model_slug"] == "stub" or bool(row["memo_stub"]),
+                    "audit": {
+                        "passed": bool(audit_raw.get("passed", bool(row["audit_passed"]))),
+                        "pass_rate": float(audit_raw.get("pass_rate") or 0.0),
+                        "missing_citations": bool(audit_raw.get("missing_citations")),
+                        "invalid_citations": bool(audit_raw.get("invalid_citations")),
+                        "metadata_ok": bool(audit_raw.get("metadata_ok")),
+                        "warnings": list(audit_raw.get("warnings") or []),
+                    },
+                    "identities_passed": identity_ok,
+                }
             )
         return out
 
