@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 from copilot.schemas.agents import AgentMemo, AuditResult, EvidencePacket, NumericClaim
 
@@ -186,12 +187,39 @@ def _matches_scaled(
     return False, None
 
 
-def _numeric_metrics(packet: EvidencePacket) -> dict[str, float]:
+def _numeric_metrics_from_mapping(metrics: Mapping[str, Any]) -> dict[str, float]:
+    """Finite numeric entries of any metric mapping (packet, screener candidate, stored snapshot)."""
     return {
         k: float(v)
-        for k, v in packet.metrics.items()
+        for k, v in metrics.items()
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
     }
+
+
+def _numeric_metrics(packet: EvidencePacket) -> dict[str, float]:
+    return _numeric_metrics_from_mapping(packet.metrics)
+
+
+def ungrounded_prose_numbers(
+    texts: Iterable[str],
+    metrics: Mapping[str, Any],
+    *,
+    known_ids: Iterable[str] = (),
+) -> list[str]:
+    """Return prose numbers in ``texts`` that do not match any numeric metric.
+
+    Used by both the memo auditor and the discovery gate so free-text fields cannot carry
+    ungrounded numbers while their structured metric citations look valid.
+    """
+    numeric = _numeric_metrics_from_mapping(metrics)
+    ids = tuple(known_ids)
+    ungrounded: list[str] = []
+    for text in texts:
+        for token in extract_prose_numbers(mask_citation_ids(text or "", ids)):
+            ok, _, _ = _match_prose_token(token, numeric)
+            if not ok:
+                ungrounded.append(token.raw)
+    return list(dict.fromkeys(ungrounded))
 
 
 def _claim_decimals(value: float) -> int:
@@ -455,5 +483,6 @@ __all__ = [
     "audit_memo",
     "extract_prose_numbers",
     "mask_citation_ids",
+    "ungrounded_prose_numbers",
     "verify_claim",
 ]

@@ -130,6 +130,11 @@ def split(
                 f'SELECT {col_sql} FROM main."{table}" WHERE {where}'
             )
         for table, where in reversed(STUB_TABLES):
+            # The live DB enforces append-only tables with triggers; an explicit admin
+            # move is the one sanctioned deletion path, so drop/reinstall those triggers
+            # around the delete inside the same transaction.
+            conn.execute(f'DROP TRIGGER IF EXISTS main."{table}_no_update"')
+            conn.execute(f'DROP TRIGGER IF EXISTS main."{table}_no_delete"')
             conn.execute(f'DELETE FROM main."{table}" WHERE {where}')
         conn.execute("COMMIT")
     except BaseException:
@@ -137,6 +142,10 @@ def split(
         raise
     finally:
         conn.execute("DETACH DATABASE demo")
+
+    from copilot.storage import install_append_only_triggers
+
+    install_append_only_triggers(conn)
 
     for label, path in (("live", db_path), ("demo", demo_path)):
         check = sqlite3.connect(path)

@@ -29,7 +29,8 @@ from typing import Any
 
 import pandas as pd
 
-from copilot.agents.explorer import DiscoveryAudit, DiscoveryReport, TradeIdea
+from copilot.agents.auditor import ungrounded_prose_numbers
+from copilot.agents.explorer import DiscoveryAudit, DiscoveryReport, TradeIdea, verify_discovery_report
 from copilot.agents.llm import PROMPT_VERSION, payload_hash
 from copilot.config import DEFAULT_WATCHLIST, get_settings
 from copilot.engines.screener import ScreenerCandidate
@@ -172,6 +173,9 @@ def persist_discovery_scan(
     logged, queued, deduplicated, or rejected by the audit/contract gate.
     """
     now = now_utc or datetime.now(UTC)
+    # Recompute the deterministic grounding audit at the persistence boundary; never trust
+    # a caller-supplied passed flag (a stale or forged audit must not become a prediction).
+    audit = verify_discovery_report(report, list(candidates))
     meta = report.model_meta or {}
     model_slug = str(meta.get("model") or ("stub" if meta.get("stub") else "unknown"))
     raw_generation_id = meta.get("generation_id")
@@ -185,9 +189,13 @@ def persist_discovery_scan(
     idea_rows: list[dict[str, Any]] = []
     prediction_rows: list[dict[str, Any]] = []
     seen_prediction_ids: set[str] = set()
-    audit_error = "; ".join([*audit.unknown_tickers, *audit.invalid_citations]) or (
-        "discovery grounding audit failed"
-    )
+    audit_error = "; ".join(
+        [
+            *audit.unknown_tickers,
+            *audit.invalid_citations,
+            *(f"ungrounded number: {n}" for n in audit.ungrounded_numbers),
+        ]
+    ) or "discovery grounding audit failed"
 
     for idea in report.ideas:
         ticker = idea.ticker.upper()
@@ -345,6 +353,27 @@ def persist_discovery_scan(
     }
 
 
+def _stored_idea_ungrounded_numbers(record: DiscoveryIdeaRecord) -> list[str]:
+    """Re-audit persisted discovery prose against the deterministic snapshot columns.
+
+    Legacy ``discovery_ideas`` rows did not store the full candidate metric map, so the
+    backfill gate can only verify numbers against the frozen entry/stop/sizing values.
+    Anything else in the prose is treated as ungrounded and the row stays exploratory.
+    """
+    metrics: dict[str, float | int] = {}
+    if record.entry_close is not None:
+        metrics["tech.daily.close"] = record.entry_close
+    if record.stop_1_5x is not None:
+        metrics["risk.stop_1_5x"] = record.stop_1_5x
+    if record.recommended_shares is not None:
+        metrics["risk.recommended_shares"] = record.recommended_shares
+    return ungrounded_prose_numbers(
+        [record.thesis, record.entry_reference, record.invalidation_level, record.risk_note],
+        metrics,
+        known_ids=metrics.keys(),
+    )
+
+
 def _trade_idea_from_record(record: DiscoveryIdeaRecord) -> TradeIdea:
     """Rebuild the minimal :class:`TradeIdea` needed to queue a stored discovery idea."""
     cited: list[str] = []
@@ -390,6 +419,18 @@ def backfill_discovery_predictions(
         if not record.audit_passed:
             rejected += 1
             rows.append({**base, "status": "rejected_audit", "prediction_id": None, "error": None})
+            continue
+        ungrounded = _stored_idea_ungrounded_numbers(record)
+        if ungrounded:
+            rejected += 1
+            rows.append(
+                {
+                    **base,
+                    "status": "rejected_audit",
+                    "prediction_id": None,
+                    "error": f"ungrounded number(s): {', '.join(ungrounded)}",
+                }
+            )
             continue
         try:
             prices = market_provider.get_prices(ticker, as_of=record.as_of_date)

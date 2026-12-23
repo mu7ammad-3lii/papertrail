@@ -419,6 +419,80 @@ CREATE TABLE IF NOT EXISTS paper_snapshots (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_snapshots_session ON paper_snapshots(cohort, session);
 """
 
+#: Tables whose rows are written once and must never be rewritten or deleted.
+#: ``call_attempts`` is intentionally excluded: the bounded LLM-503 retry path
+#: replaces a single ``error`` attempt row in place, with its own narrower trigger.
+_APPEND_ONLY_TABLES: tuple[str, ...] = (
+    "predictions",
+    "outcomes",
+    "outcome_reviews",
+    "research_runs",
+    "research_reviews",
+    "valuation_scenarios",
+    "discovery_ideas",
+    "pool_scans",
+    "paper_orders",
+    "paper_order_skips",
+    "paper_fills",
+    "paper_positions",
+    "paper_closes",
+    "paper_snapshots",
+)
+
+
+def install_append_only_triggers(conn: sqlite3.Connection) -> None:
+    """Install SQLite triggers that enforce append-only immutability at the DB layer.
+
+    Application methods already expose no update/delete APIs for these tables; the triggers
+    make that guarantee hold even if a future code path or ad-hoc SQL tries to rewrite an
+    audit-log row. ``call_attempts`` allows only the intentional ``error`` -> retry update.
+    """
+    for table in _APPEND_ONLY_TABLES:
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS "{table}_no_update"
+            BEFORE UPDATE ON "{table}"
+            BEGIN
+                SELECT RAISE(ABORT, '{table} is append-only: UPDATE not allowed');
+            END
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS "{table}_no_delete"
+            BEFORE DELETE ON "{table}"
+            BEGIN
+                SELECT RAISE(ABORT, '{table} is append-only: DELETE not allowed');
+            END
+            """
+        )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS "call_attempts_no_delete"
+        BEFORE DELETE ON "call_attempts"
+        BEGIN
+            SELECT RAISE(ABORT, 'call_attempts is append-only: DELETE not allowed');
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS "call_attempts_update_error_only"
+        BEFORE UPDATE ON "call_attempts"
+        WHEN OLD.status <> 'error'
+            OR NEW.attempt_id IS NOT OLD.attempt_id
+            OR NEW.as_of_session IS NOT OLD.as_of_session
+            OR NEW.ticker IS NOT OLD.ticker
+            OR NEW.series IS NOT OLD.series
+        BEGIN
+            SELECT RAISE(
+                ABORT,
+                'call_attempts is append-only except replacing an error attempt'
+            );
+        END
+        """
+    )
+
 
 class CopilotStore:
     """SQLite store for predictions, outcomes and research-run snapshots."""
@@ -456,52 +530,81 @@ class CopilotStore:
             ):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE valuation_scenarios ADD COLUMN {column} REAL")
+            install_append_only_triggers(conn)
 
     # ------------------------------------------------------------------ #
     # Predictions (append-only)
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _insert_prediction(conn: sqlite3.Connection, prediction: Prediction) -> None:
+        try:
+            conn.execute(
+                """
+                INSERT INTO predictions (
+                    prediction_id, ticker, as_of_utc, as_of_session, series, direction,
+                    confidence, calibrated_confidence, deadband, secondary_deadband,
+                    horizon_primary_days, horizon_secondary_days, trigger_news_ids, rationale,
+                    evidence_ids, payload_hash, prompt_version, model_slug, generation_id,
+                    cost_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    prediction.prediction_id,
+                    prediction.ticker,
+                    _dt(prediction.as_of_utc),
+                    prediction.as_of_session.isoformat(),
+                    prediction.series,
+                    prediction.direction.value,
+                    prediction.confidence,
+                    prediction.calibrated_confidence,
+                    prediction.deadband,
+                    prediction.secondary_deadband,
+                    prediction.horizon_primary_days,
+                    prediction.horizon_secondary_days,
+                    json.dumps(prediction.trigger_news_ids),
+                    prediction.rationale,
+                    json.dumps(prediction.evidence_ids),
+                    prediction.payload_hash,
+                    prediction.prompt_version,
+                    prediction.model_slug,
+                    prediction.generation_id,
+                    prediction.cost_usd,
+                    _dt(prediction.created_at),
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateRecordError(
+                f"prediction {prediction.prediction_id!r} already recorded"
+            ) from exc
+
     def save_prediction(self, prediction: Prediction) -> None:
         """Append a prediction. Raises :class:`DuplicateRecordError` on an existing id."""
         with self._connect() as conn:
+            self._insert_prediction(conn, prediction)
+
+    def save_prediction_with_research_run(
+        self,
+        prediction: Prediction,
+        run: ResearchRunRecord,
+    ) -> tuple[str, ResearchRunRecord]:
+        """Atomically append a prediction plus its research-run audit snapshot.
+
+        If the prediction already exists the snapshot is still appended with
+        ``status="duplicate"``; otherwise both rows commit in one SQLite transaction so a
+        crash or snapshot failure cannot leave a prediction without its evidence trail.
+        """
+        with self._connect() as conn:
             try:
-                conn.execute(
-                    """
-                    INSERT INTO predictions (
-                        prediction_id, ticker, as_of_utc, as_of_session, series, direction,
-                        confidence, calibrated_confidence, deadband, secondary_deadband,
-                        horizon_primary_days, horizon_secondary_days, trigger_news_ids, rationale,
-                        evidence_ids, payload_hash, prompt_version, model_slug, generation_id,
-                        cost_usd, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        prediction.prediction_id,
-                        prediction.ticker,
-                        _dt(prediction.as_of_utc),
-                        prediction.as_of_session.isoformat(),
-                        prediction.series,
-                        prediction.direction.value,
-                        prediction.confidence,
-                        prediction.calibrated_confidence,
-                        prediction.deadband,
-                        prediction.secondary_deadband,
-                        prediction.horizon_primary_days,
-                        prediction.horizon_secondary_days,
-                        json.dumps(prediction.trigger_news_ids),
-                        prediction.rationale,
-                        json.dumps(prediction.evidence_ids),
-                        prediction.payload_hash,
-                        prediction.prompt_version,
-                        prediction.model_slug,
-                        prediction.generation_id,
-                        prediction.cost_usd,
-                        _dt(prediction.created_at),
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise DuplicateRecordError(
-                    f"prediction {prediction.prediction_id!r} already recorded"
-                ) from exc
+                self._insert_prediction(conn, prediction)
+            except DuplicateRecordError:
+                status = "duplicate"
+            else:
+                status = "recorded"
+            persisted = run.model_copy(
+                update={"status": status, "prediction_id": prediction.prediction_id}
+            )
+            self._insert_research_run(conn, persisted)
+        return status, persisted
 
     @staticmethod
     def _row_to_prediction(row: sqlite3.Row) -> Prediction:
@@ -739,42 +842,46 @@ class CopilotStore:
     # ------------------------------------------------------------------ #
     # Research-run snapshots
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _insert_research_run(conn: sqlite3.Connection, run: ResearchRunRecord) -> None:
+        try:
+            conn.execute(
+                """
+                INSERT INTO research_runs (
+                    run_id, ticker, as_of_session, series, prediction_id, status, created_at,
+                    audit_passed, audit_pass_rate, audit_attempts, model_slug, generation_id,
+                    cost_usd, packet_json, memo_json, audit_json, worker_analyses_json,
+                    bull_json, bear_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run.run_id,
+                    run.ticker,
+                    run.as_of_session.isoformat(),
+                    run.series,
+                    run.prediction_id,
+                    run.status,
+                    _dt(run.created_at),
+                    int(run.audit_passed),
+                    run.audit_pass_rate,
+                    run.audit_attempts,
+                    run.model_slug,
+                    run.generation_id,
+                    run.cost_usd,
+                    run.packet.model_dump_json(),
+                    run.memo.model_dump_json(),
+                    run.audit.model_dump_json(),
+                    json.dumps(run.worker_analyses, default=str),
+                    json.dumps(run.bull_argument) if run.bull_argument is not None else None,
+                    json.dumps(run.bear_argument) if run.bear_argument is not None else None,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateRecordError(f"research run {run.run_id!r} already recorded") from exc
+
     def save_research_run(self, run: ResearchRunRecord) -> None:
         with self._connect() as conn:
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO research_runs (
-                        run_id, ticker, as_of_session, series, prediction_id, status, created_at,
-                        audit_passed, audit_pass_rate, audit_attempts, model_slug, generation_id,
-                        cost_usd, packet_json, memo_json, audit_json, worker_analyses_json,
-                        bull_json, bear_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        run.run_id,
-                        run.ticker,
-                        run.as_of_session.isoformat(),
-                        run.series,
-                        run.prediction_id,
-                        run.status,
-                        _dt(run.created_at),
-                        int(run.audit_passed),
-                        run.audit_pass_rate,
-                        run.audit_attempts,
-                        run.model_slug,
-                        run.generation_id,
-                        run.cost_usd,
-                        run.packet.model_dump_json(),
-                        run.memo.model_dump_json(),
-                        run.audit.model_dump_json(),
-                        json.dumps(run.worker_analyses, default=str),
-                        json.dumps(run.bull_argument) if run.bull_argument is not None else None,
-                        json.dumps(run.bear_argument) if run.bear_argument is not None else None,
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise DuplicateRecordError(f"research run {run.run_id!r} already recorded") from exc
+            self._insert_research_run(conn, run)
 
     def list_research_runs(self, *, ticker: str | None = None, limit: int = 50) -> list[ResearchRunRecord]:
         """Most recent research runs first."""

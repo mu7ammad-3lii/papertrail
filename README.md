@@ -262,7 +262,12 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   are skipped without an LLM call.
   Every prediction stores ticker, session, series, direction, confidence,
   deadbands, horizons, evidence IDs, payload hash, prompt version, model slugs
-  and generation IDs.
+  and generation IDs. The deterministic grounding audit is **recomputed** at the
+  persistence boundary for research memos and Discovery reports (never trusting a
+  stale/tampered `passed` flag); accepted predictions commit atomically with their
+  `research_runs` snapshot. SQLite triggers reject `UPDATE`/`DELETE` on append-only
+  ledger/audit tables, while `call_attempts` permits only the bounded `error`-row
+  retry replacement.
 - **What persists from the UI** — every analysis (HUD Analyze, Streamlit
   Analyze, runner CLI or scheduled job) writes a snapshot to `research_runs`
   in `DB_PATH` (default `data/copilot.sqlite`), including drafts rejected by

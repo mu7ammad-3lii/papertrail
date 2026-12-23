@@ -41,6 +41,7 @@ from typing import Any
 
 import pandas as pd
 
+from copilot.agents.auditor import audit_memo
 from copilot.agents.llm import LLMClient
 from copilot.config import BENCHMARK_TICKER, DEFAULT_WATCHLIST, Settings, get_settings
 from copilot.graph import ResearchResult, build_research_graph, run_research
@@ -183,57 +184,82 @@ def _audit_gate_and_save(
 
     Returns ``(status, prediction_or_None, error_or_None)`` where status is one of
     ``recorded``, ``duplicate``, ``rejected_audit``, ``rejected_contract``.
+
+    The grounding audit is recomputed here from ``result.memo`` + ``result.packet`` rather
+    than trusting ``result.audit.passed`` from upstream: a stale or tampered passed flag can
+    never write a prediction. The recomputed audit replaces ``result.audit`` for snapshots,
+    summaries, and the caller's attempt row. Accepted predictions and their research-run
+    snapshot are committed in one SQLite transaction.
     """
+    audit = audit_memo(result.memo, result.packet)
+    result.audit = audit
+    if not audit.passed:
+        audit_error = "; ".join(audit.warnings) or "memo failed deterministic audit"
+        store.save_research_run(
+            _run_record(
+                result,
+                series=series,
+                status="rejected_audit",
+                prediction_id=None,
+                session=session,
+                now=now,
+            )
+        )
+        return "rejected_audit", None, audit_error
+
     prediction: Prediction | None = None
     error: str | None = None
-    status: str
-    if not result.audit.passed:
-        status = "rejected_audit"
-        error = "; ".join(result.audit.warnings) or "memo failed deterministic audit"
-    else:
-        try:
-            prices = providers.market.get_prices(result.ticker, as_of=session)
-            raw_confidence = result.memo.view_confidence
-            calibrated = (
-                calibrated_confidence_for(
-                    store,
-                    series=series,
-                    raw_confidence=float(raw_confidence),
-                    as_of_session=session,
-                    horizon_days=horizon_primary_days,
-                )
-                if raw_confidence is not None
-                else None
-            )
-            prediction = prediction_from_memo(
-                ticker=result.ticker,
+    try:
+        prices = providers.market.get_prices(result.ticker, as_of=session)
+        raw_confidence = result.memo.view_confidence
+        calibrated = (
+            calibrated_confidence_for(
+                store,
+                series=series,
+                raw_confidence=float(raw_confidence),
                 as_of_session=session,
-                as_of_utc=now,
-                memo=result.memo,
-                packet=result.packet,
-                prices=prices,
-                series=series,  # type: ignore[arg-type]
-                trigger_news_ids=list(trigger_news_ids),
-                horizon_primary_days=horizon_primary_days,
-                horizon_secondary_days=horizon_secondary_days,
-                calibrated_confidence=calibrated,
+                horizon_days=horizon_primary_days,
             )
-        except (PredictionContractError, MarketDataError) as exc:
-            status = "rejected_contract"
-            error = str(exc)
-        else:
-            try:
-                store.save_prediction(prediction)
-                status = "recorded"
-            except DuplicateRecordError:
-                status = "duplicate"
-
-    prediction_id = prediction.prediction_id if prediction is not None else None
-    store.save_research_run(
-        _run_record(
-            result, series=series, status=status, prediction_id=prediction_id, session=session, now=now
+            if raw_confidence is not None
+            else None
         )
+        prediction = prediction_from_memo(
+            ticker=result.ticker,
+            as_of_session=session,
+            as_of_utc=now,
+            memo=result.memo,
+            packet=result.packet,
+            prices=prices,
+            series=series,  # type: ignore[arg-type]
+            trigger_news_ids=list(trigger_news_ids),
+            horizon_primary_days=horizon_primary_days,
+            horizon_secondary_days=horizon_secondary_days,
+            calibrated_confidence=calibrated,
+        )
+    except (PredictionContractError, MarketDataError) as exc:
+        status = "rejected_contract"
+        error = str(exc)
+        store.save_research_run(
+            _run_record(
+                result,
+                series=series,
+                status=status,
+                prediction_id=None,
+                session=session,
+                now=now,
+            )
+        )
+        return status, prediction, error
+
+    run = _run_record(
+        result,
+        series=series,
+        status="recorded",
+        prediction_id=prediction.prediction_id,
+        session=session,
+        now=now,
     )
+    status, _ = store.save_prediction_with_research_run(prediction, run)
     return status, prediction, error
 
 

@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from copilot.agents.auditor import ungrounded_prose_numbers
 from copilot.agents.llm import LLMClient
 from copilot.config import DEFAULT_WATCHLIST
 from copilot.engines.screener import ScreenerCandidate, screen_universe
@@ -70,20 +71,24 @@ class DiscoveryAudit(BaseModel):
     passed: bool
     unknown_tickers: list[str] = Field(default_factory=list)
     invalid_citations: list[str] = Field(default_factory=list)
+    ungrounded_numbers: list[str] = Field(default_factory=list)
 
 
 def verify_discovery_report(
     report: DiscoveryReport,
     candidates: list[ScreenerCandidate],
 ) -> DiscoveryAudit:
-    """Verify every proposed ticker and cited metric exists in the deterministic shortlist.
+    """Verify every proposed ticker, citation, and prose number exists in the shortlist.
 
-    An empty report (no ideas proposed) is not a grounding failure: the audit only
-    flags ungrounded content. Callers surface "no candidates / no ideas" separately.
+    The numeric check is the same rounding-aware prose backstop used by the memo auditor:
+    free-text fields (thesis, entry/invalidation references, risk note) may only mention
+    numbers present in that candidate's deterministic metrics. An empty report (no ideas
+    proposed) is not a grounding failure; callers surface "no candidates" separately.
     """
     by_ticker = {c.ticker.upper(): c for c in candidates}
     unknown_tickers: list[str] = []
     invalid_citations: list[str] = []
+    ungrounded: list[str] = []
 
     for idea in report.ideas:
         tkr = idea.ticker.upper()
@@ -94,11 +99,20 @@ def verify_discovery_report(
         for cid in idea.cited_metrics:
             if cid not in cand.metrics:
                 invalid_citations.append(f"{tkr}:{cid}")
+        ungrounded.extend(
+            ungrounded_prose_numbers(
+                [idea.thesis, idea.entry_reference, idea.invalidation_level, idea.risk_note],
+                cand.metrics,
+                known_ids=cand.metrics.keys(),
+            )
+        )
 
+    ungrounded = list(dict.fromkeys(ungrounded))
     return DiscoveryAudit(
-        passed=not unknown_tickers and not invalid_citations,
+        passed=not unknown_tickers and not invalid_citations and not ungrounded,
         unknown_tickers=unknown_tickers,
         invalid_citations=invalid_citations,
+        ungrounded_numbers=ungrounded,
     )
 
 
