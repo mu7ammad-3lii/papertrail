@@ -12,10 +12,11 @@ computed payload.
 
 ## Status
 
-US-only POC (Phases 0–5 implemented). Bundled SEC EDGAR / price / 8-K fixtures
-let the full pipeline, golden replay, prediction loop and dashboard run offline
-with a deterministic stub LLM — **no API key or network access needed for tests
-or the demo**.
+US-only POC (Phases 0–5 plus the autonomous virtual paper-trading loop,
+memory/calibration feedback loop, indexed case store and custom HUD). Bundled
+SEC EDGAR / price / 8-K fixtures let the full pipeline, golden replay, prediction
+loop and dashboard run offline with a deterministic stub LLM — **no API key or
+network access needed for tests or the demo**.
 
 | Phase | Scope | State |
 |---|---|---|
@@ -25,13 +26,17 @@ or the demo**.
 | 3 | LangGraph workers → optional bull/bear debate → CIO → deterministic auditor | done (stub and live Gemini path verified) |
 | 4 | Prediction contract, runner CLI, SQLite log, scoring/baselines/CI, event triggers | done |
 | 5 | Golden replay scorecard, Streamlit UI, README | done |
+| 6 | As-of-safe memory, deterministic post-mortems, calibration gates, indexed case store | done |
+| 7 | Autonomous daily/weekly virtual paper loop, reports, custom HUD | done (paper only) |
 
 Known gaps before calling it production-ready: peer coverage is a curated
 operating comparison, not a sector taxonomy; earnings transcripts, company
 guidance extraction and segment-level history are not implemented; the DCF has
 no point-in-time diluted share count and therefore reports enterprise value
 only. `yfinance` is a free, unofficial, possibly delayed placeholder for a
-licensed market-data feed.
+licensed market-data feed. Memory currently covers indexed as-of resolved-case
+statistics/recent cases and digest lineage; feature-snapshot analog retrieval
+and full-text memory are deferred.
 
 ## Quick start (WSL)
 
@@ -48,7 +53,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 265 tests, no API keys needed (addopts is already -q)
+pytest                         # 280 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -66,8 +71,13 @@ python -m copilot.predict.discovery --backfill --offline
 # Move stub/demo rows out of the live DB into data/demo.sqlite (dry run by default)
 python scripts/split_demo_data.py --apply
 
-# Daily outcome resolver + post-mortems + scorecards on the live DB (scheduled Mon-Fri 23:45)
+# Daily outcome resolver + post-mortems + memory-case sync + scorecards on the live DB
+# (scheduled Mon-Fri 23:45)
 bash scripts/daily_resolve.sh
+
+# Memory maintenance: backfill reviews/case cards and print a digest for one ticker
+python -m copilot.predict.memory --backfill-reviews
+python -m copilot.predict.memory --show NVDA --as-of 2026-12-22
 
 # Autonomous post-close paper-trading research loop (virtual only; fixed 161-name pool)
 # Live: bash scripts/daily_loop.sh   (requires market data after the US close)
@@ -81,12 +91,15 @@ streamlit run src/copilot/ui/app.py
 python -m copilot.ui.web --host 0.0.0.0 --port 8502
 ```
 
-For live runs, copy `.env.example` to `.env`, add `OPENROUTER_API_KEY`, pin the
-cheap/strong model slugs, and replace `SEC_USER_AGENT` with your contact info.
-Then drop `--offline` / `--stub-llm` from the runner commands. Live mode uses SEC
-EDGAR, Yahoo Finance via `yfinance`, and Google News RSS. Without an API key (or
-with `LLM_STUB_MODE=true`) the client automatically falls back to the
-deterministic stub.
+For live runs, copy `.env.example` to `.env`, replace `SEC_USER_AGENT` with
+your contact info, and add at least one model credential: `GEMINI_API_KEY` for
+the default `LLM_PROVIDER=google`, or `OPENROUTER_API_KEY` with
+`LLM_PROVIDER=openrouter`. Pin the cheap/strong model slugs as needed; optional
+extra keys in `GEMINI_API_KEYS` / `OPENROUTER_API_KEYS` enable automatic
+rotation. Then drop `--offline` / `--stub-llm` from the runner commands. Live
+mode uses SEC EDGAR, Yahoo Finance via `yfinance`, and Google News RSS. Without
+an API key (or with `LLM_STUB_MODE=true`) the client automatically falls back to
+the deterministic stub.
 
 ## Configuration
 
@@ -316,9 +329,10 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   automatically on the last session of each week.
 - **Daily resolver** — `scripts/daily_resolve.sh` runs
   `--mode resolve` on the live DB after the US close: it resolves every closed
-  horizon, writes the deterministic post-mortems (`outcome_reviews`), and
-  prints the refreshed scorecards. It is idempotent, so stale or missing price
-  bars are retried on the next run. Output appends to `data/logs/resolver.log`.
+  horizon, writes the deterministic post-mortems (`outcome_reviews`),
+  materializes missing `memory_cases` cards, and prints the refreshed
+  scorecards. It is idempotent, so stale or missing price bars are retried on
+  the next run. Output appends to `data/logs/resolver.log`.
   On Windows it is scheduled with Task Scheduler as `TradingCopilotDailyResolve`
   (Mon–Fri 23:45 local, `wsl.exe -d Ubuntu -- bash
   /home/muhammad/trading/scripts/daily_resolve.sh`); the equivalent
@@ -328,6 +342,36 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   post-mortems and research runs out of the live `data/copilot.sqlite` (with a
   timestamped backup in `data/backups/` first). Stub rows are also excluded
   from memory retrieval and calibration in code.
+
+### Memory, calibration and indexed case store
+
+The model only sees **as-of-safe** memory: a resolved call is eligible only if both its
+prediction session and outcome exit session are strictly before the new prediction's
+`as_of_session`; series and horizon are never mixed, and `model_slug='stub'` rows are
+excluded.
+
+- **Indexed case cards** — `sync_memory_cases()` materializes one immutable
+  `memory_cases` row per reviewed resolved `(prediction_id, horizon_days)` from the
+  append-only prediction/outcome/review logs. Cards freeze direction, confidence, deadband,
+  realised return/label, benchmark/excess return, failure mode, blamed claims and note;
+  they are keyed/indexed for as-of queries (`series, horizon_days, exit_session, ticker`)
+  and protected by append-only triggers. Only outcomes that already have a deterministic
+  post-mortem are materialized; `review_pending_outcomes()` and the resolver sync missing
+  cards idempotently. Maintenance: `python -m copilot.predict.memory --backfill-reviews`
+  and `--show TICKER --as-of YYYY-MM-DD`.
+- **Digest retrieval** — `build_memory_digest()` reads one indexed as-of slice (no full
+  prediction/outcome/review table rescans) and returns series reliability, gate status and
+  thresholds, failure-mode counts, ticker stats, recent cases and deterministic guidance.
+  Memory may temper confidence in the prompt; it never changes direction, the frozen
+  ranking, or virtual order selection.
+- **Calibration gates** — `insufficient` (<30 resolved, journal only), `descriptive`
+  (30–99), `retrieval` (100–199), `provisional` (200–499, shrinkage recalibration),
+  `validated` (>=500, binned calibration). `calibrated_confidence` stays `None` until 200
+  prior resolved calls exist for that series/horizon.
+- **Digest lineage** — for new non-stub predictions, `prediction_memory` stores the exact
+  digest JSON, `schema_version` and canonical SHA-256 hash (`memory_digest_hash`) in the
+  same transaction as the prediction/research run. Frozen prediction payload hashes are
+  unchanged. Predictions recorded before this migration do not have retroactive snapshots.
 
 ### Virtual paper-trading research loop (daily + weekly, no real orders)
 
@@ -471,7 +515,10 @@ screener shortlist → grounded trade ideas), a
 Track Record tab showing all six scorecards, and a **Paper Loop** tab showing
 virtual ledger NAV/exposure/P&L/drawdown/costs, daily and weekly cohort
 snapshots, recent pool scans, call attempts, virtual closes, and downloadable
-Markdown/JSON/PDF report links (`/api/paper`, `/api/report`). Scanning persists ideas to
+Markdown/JSON/PDF report links (`/api/paper`, `/api/report`). The HUD is
+event-driven (SSE at `/api/events`), caches serialized snapshots, trims payloads
+and uses a collapsed watchlist rail (HUD-V4.2) so budget and ledger views refresh
+without full-page polling. Scanning persists ideas to
 `discovery_ideas` and queues audited ideas as `series="discovery"` predictions;
 the next `--mode resolve` run fills their 5-day outcomes automatically. Clicking
 an idea card, a candidate row or a saved-log row starts a deep analysis in place
@@ -492,15 +539,18 @@ keys as cooling or exhausted when the provider returns a 429.
 ```text
 src/copilot/
   config.py          settings (pydantic-settings)
-  storage.py         SQLite: predictions, outcomes, research runs/reviews, valuation scenarios
+  storage.py         SQLite: predictions, outcomes, reviews, memory_cases/prediction_memory,
+                     research runs/reviews, discovery, paper ledger, valuation scenarios
   schemas/           Pydantic v2 data contracts
-  ingest/            SEC EDGAR, peer filings, market data, news providers
-  engines/           ratios, valuation, technicals, risk
-  agents/            Gemini/OpenRouter client, workers, debate/CIO, auditor
+  ingest/            SEC EDGAR, Form 4, peer filings, market data, news providers
+  engines/           ratios, valuation, technicals, risk, screener
+  ownership/         narrow Form 4/4-A ingest, parser, insider metrics (research-only)
+  agents/            Gemini/OpenRouter client, workers, debate/CIO, auditor, explorer
   graph.py           LangGraph workflow
-  predict/           prediction contract, runner, scoring, discovery persistence
+  predict/           contract, runner, daily pool, memory/cases, calibration, attribution,
+                     paper ledger, loop, reports, scoring, discovery persistence
   eval/              golden point-in-time replay scorecard
-  ui/                Streamlit app + pure testable data helpers
+  ui/                Streamlit app + custom HUD web server + testable data helpers
 scripts/             fixture builders + maintenance (split_demo_data, daily_resolve, daily_loop)
 data/fixtures/       cached EDGAR + price fixtures for offline replay (watchlist + untracked discovery leaders)
 data/golden_cases.json   pinned golden cases
