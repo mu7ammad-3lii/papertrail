@@ -12,8 +12,9 @@ Selection is frozen before the calls are made:
    deterministic auditor to pass, freeze the **1-day** deadband and append a
    ``series='daily_primary'`` prediction.
 4. Persist the complete ranking snapshot (``pool_scans``) and one attempt row per selected
-   ticker (``call_attempts``). Rejected/error/missing-price attempts count as coverage
-   misses and are never backfilled later.
+   ticker (``call_attempts``). Rejected/missing-price attempts count as coverage misses and
+   are never backfilled later. Transient LLM HTTP 503 failures may be retried in a spaced
+   post-scan pass (one minute between retries), but only for the same fixed slate.
 
 No look-ahead: ranking uses only bars dated ``<= session``; the research graph and memory
 digest are as-of ``session``; the prediction contract freezes deadbands from that history.
@@ -21,6 +22,8 @@ digest are as-of ``session``; the prediction contract freezes deadbands from tha
 
 from __future__ import annotations
 
+import re
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
@@ -51,6 +54,9 @@ from copilot.storage import CopilotStore, DuplicateRecordError
 DAILY_CALL_SLOTS = 25
 #: Max virtual daily positions queued from one session's audited calls.
 DAILY_MAX_POSITIONS = 10
+#: Default gap between 503 retry jobs (seconds), one minute per operator requirement.
+RETRY_503_DELAY_SECONDS = 60.0
+_HTTP_503_RE = re.compile(r"\b503\b")
 
 
 def pool_scan_id(as_of_session: date) -> str:
@@ -173,6 +179,215 @@ def rank_pool(
     return ranking, selected, len(candidates), warnings
 
 
+def is_llm_503_attempt(attempt: CallAttemptRecord) -> bool:
+    """True when an attempt failed specifically with a transient LLM HTTP 503 error."""
+    if attempt.status != "error":
+        return False
+    error = attempt.error or ""
+    return "LLMError" in error and bool(_HTTP_503_RE.search(error))
+
+
+def _execute_daily_attempt(
+    store: CopilotStore,
+    *,
+    session: date,
+    ticker: str,
+    providers: Providers,
+    graph: Any,
+    now: datetime,
+    progress_callback: Callable[[str], None] | None = None,
+) -> CallAttemptRecord:
+    """Run one selected ticker's audited 1-day call and return its (unsaved) attempt row.
+
+    Predictions and research runs are persisted by the deterministic audit gate; the
+    caller decides whether to insert a fresh attempt row or replace a retried 503 row.
+    """
+    attempt_id = daily_call_attempt_id(session, ticker)
+    prediction_id = daily_prediction_id(ticker, session)
+    existing_pred = store.get_prediction(prediction_id)
+    if existing_pred is not None:
+        return CallAttemptRecord(
+            attempt_id=attempt_id,
+            as_of_session=session,
+            ticker=ticker,
+            series=DAILY_SERIES,
+            status="duplicate",
+            prediction_id=prediction_id,
+            audit_passed=True,
+            error=None,
+            created_at=now,
+        )
+
+    # Fail fast and cleanly on a missing session bar rather than calling the LLM.
+    try:
+        prices = providers.market.get_prices(ticker, as_of=session)
+    except Exception as exc:  # noqa: BLE001 — missing data is a coverage miss
+        return CallAttemptRecord(
+            attempt_id=attempt_id,
+            as_of_session=session,
+            ticker=ticker,
+            series=DAILY_SERIES,
+            status="missing_price",
+            prediction_id=None,
+            audit_passed=None,
+            error=f"prices unavailable: {type(exc).__name__}: {exc}",
+            created_at=now,
+        )
+    if latest_session(prices, session) != session:
+        return CallAttemptRecord(
+            attempt_id=attempt_id,
+            as_of_session=session,
+            ticker=ticker,
+            series=DAILY_SERIES,
+            status="missing_price",
+            prediction_id=None,
+            audit_passed=None,
+            error=f"no price bar on session {session.isoformat()}",
+            created_at=now,
+        )
+
+    try:
+        if progress_callback:
+            progress_callback(f"Loading {ticker} filings, market prices, and news")
+        memory = build_memory_digest(
+            store,
+            ticker=ticker,
+            series=DAILY_SERIES,
+            as_of_session=session,
+            horizon_days=HORIZON_DAILY_DAYS,
+        )
+        result = run_research(
+            ticker,
+            session,
+            graph=graph,
+            memory=memory,
+            progress_callback=progress_callback,
+        )
+    except Exception as exc:  # noqa: BLE001 — one bad ticker must not abort the slate
+        return CallAttemptRecord(
+            attempt_id=attempt_id,
+            as_of_session=session,
+            ticker=ticker,
+            series=DAILY_SERIES,
+            status="error",
+            prediction_id=None,
+            audit_passed=None,
+            error=f"{type(exc).__name__}: {exc}",
+            created_at=now,
+        )
+
+    status, prediction, error = _audit_gate_and_save(
+        store,
+        result,
+        series=DAILY_SERIES,
+        session=session,
+        now=now,
+        providers=providers,
+        horizon_primary_days=HORIZON_DAILY_DAYS,
+        horizon_secondary_days=None,
+    )
+    mapped_status = status if status in {"recorded", "duplicate"} else status
+    if mapped_status not in {
+        "recorded",
+        "duplicate",
+        "rejected_audit",
+        "rejected_contract",
+    }:
+        mapped_status = "error"
+    return CallAttemptRecord(
+        attempt_id=attempt_id,
+        as_of_session=session,
+        ticker=ticker,
+        series=DAILY_SERIES,
+        status=mapped_status,  # type: ignore[arg-type]
+        prediction_id=prediction.prediction_id if prediction is not None else None,
+        audit_passed=result.audit.passed,
+        error=error,
+        created_at=now,
+    )
+
+
+def retry_daily_503_attempts(
+    store: CopilotStore,
+    *,
+    session: date,
+    providers: Providers,
+    llm: LLMClient,
+    now_utc: datetime | None = None,
+    max_audit_attempts: int = 2,
+    debate_enabled: bool = False,
+    delay_seconds: float = RETRY_503_DELAY_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    progress_callback: Callable[[str], None] | None = None,
+) -> list[CallAttemptRecord]:
+    """Rescan one session's slate and retry only LLM HTTP 503 error attempts.
+
+    Retries stay inside the fixed selected slate and are spaced by ``delay_seconds``
+    (default 60s) between tickers so the shared key pool can recover. Audit rejections,
+    contract failures, missing-price rows and non-503 errors are intentionally untouched:
+    an audit rejection is a deterministic verdict, not a transient infrastructure fault.
+    A retry that finishes replaces the old ``error`` attempt row; the diagnostic 503 text
+    stays in the research/LLM logs, and accepted predictions remain append-only.
+    """
+    scan = store.get_pool_scan(session)
+    if scan is None:
+        return []
+    selected = set(scan.selected)
+    targets = [
+        a
+        for a in store.list_call_attempts(as_of_session=session, series=DAILY_SERIES)
+        if a.ticker in selected and is_llm_503_attempt(a)
+    ]
+    if not targets:
+        return []
+    targets.sort(key=lambda a: a.ticker)
+    now = now_utc or datetime.now(UTC)
+    gap = max(0.0, float(delay_seconds))
+    graph = build_research_graph(
+        llm,
+        statement_provider=providers.statement,
+        market_provider=providers.market,
+        news_provider=providers.news,
+        debate_enabled=debate_enabled,
+        max_audit_attempts=max_audit_attempts,
+        market_label=providers.market_label,
+    )
+    if progress_callback:
+        tickers = ", ".join(a.ticker for a in targets)
+        progress_callback(
+            f"Rescanning {session.isoformat()}: retrying {len(targets)} LLM 503 failure(s) "
+            f"with {gap:g}s spacing -> {tickers}"
+        )
+
+    updated: list[CallAttemptRecord] = []
+    for index, prior in enumerate(targets):
+        if index > 0 and gap > 0:
+            if progress_callback:
+                progress_callback(f"Waiting {gap:g}s before retrying {prior.ticker}")
+            sleep_fn(gap)
+        current = store.get_call_attempt(prior.attempt_id)
+        if current is None or not is_llm_503_attempt(current):
+            continue
+        if progress_callback:
+            progress_callback(f"Retrying {prior.ticker} after LLM 503")
+        result = _execute_daily_attempt(
+            store,
+            session=session,
+            ticker=prior.ticker,
+            providers=providers,
+            graph=graph,
+            now=now,
+            progress_callback=progress_callback,
+        )
+        if not store.replace_error_call_attempt(result):
+            result = store.get_call_attempt(prior.attempt_id) or result
+        updated.append(result)
+        if progress_callback:
+            detail = f" ({result.error})" if result.error else ""
+            progress_callback(f"Retry {prior.ticker}: {result.status}{detail}")
+    return updated
+
+
 def scan_daily_pool(
     store: CopilotStore,
     *,
@@ -229,119 +444,14 @@ def scan_daily_pool(
         if prior is not None:
             attempts.append(prior)
             continue
-        prediction_id = daily_prediction_id(ticker, session)
-        existing_pred = store.get_prediction(prediction_id)
-        if existing_pred is not None:
-            attempt = CallAttemptRecord(
-                attempt_id=attempt_id,
-                as_of_session=session,
-                ticker=ticker,
-                series=DAILY_SERIES,
-                status="duplicate",
-                prediction_id=prediction_id,
-                audit_passed=True,
-                error=None,
-                created_at=now,
-            )
-            store.save_call_attempt(attempt)
-            attempts.append(attempt)
-            continue
-
-        # Fail fast and cleanly on a missing session bar rather than calling the LLM.
-        try:
-            prices = providers.market.get_prices(ticker, as_of=session)
-        except Exception as exc:  # noqa: BLE001 — missing data is a coverage miss
-            attempt = CallAttemptRecord(
-                attempt_id=attempt_id,
-                as_of_session=session,
-                ticker=ticker,
-                series=DAILY_SERIES,
-                status="missing_price",
-                prediction_id=None,
-                audit_passed=None,
-                error=f"prices unavailable: {type(exc).__name__}: {exc}",
-                created_at=now,
-            )
-            store.save_call_attempt(attempt)
-            attempts.append(attempt)
-            continue
-        if latest_session(prices, session) != session:
-            attempt = CallAttemptRecord(
-                attempt_id=attempt_id,
-                as_of_session=session,
-                ticker=ticker,
-                series=DAILY_SERIES,
-                status="missing_price",
-                prediction_id=None,
-                audit_passed=None,
-                error=f"no price bar on session {session.isoformat()}",
-                created_at=now,
-            )
-            store.save_call_attempt(attempt)
-            attempts.append(attempt)
-            continue
-
-        try:
-            if progress_callback:
-                progress_callback(f"Loading {ticker} filings, market prices, and news")
-            memory = build_memory_digest(
-                store,
-                ticker=ticker,
-                series=DAILY_SERIES,
-                as_of_session=session,
-                horizon_days=HORIZON_DAILY_DAYS,
-            )
-            result = run_research(
-                ticker,
-                session,
-                graph=graph,
-                memory=memory,
-                progress_callback=progress_callback,
-            )
-        except Exception as exc:  # noqa: BLE001 — one bad ticker must not abort the slate
-            attempt = CallAttemptRecord(
-                attempt_id=attempt_id,
-                as_of_session=session,
-                ticker=ticker,
-                series=DAILY_SERIES,
-                status="error",
-                prediction_id=None,
-                audit_passed=None,
-                error=f"{type(exc).__name__}: {exc}",
-                created_at=now,
-            )
-            store.save_call_attempt(attempt)
-            attempts.append(attempt)
-            continue
-
-        status, prediction, error = _audit_gate_and_save(
+        attempt = _execute_daily_attempt(
             store,
-            result,
-            series=DAILY_SERIES,
             session=session,
-            now=now,
-            providers=providers,
-            horizon_primary_days=HORIZON_DAILY_DAYS,
-            horizon_secondary_days=None,
-        )
-        mapped_status = status if status in {"recorded", "duplicate"} else status
-        if mapped_status not in {
-            "recorded",
-            "duplicate",
-            "rejected_audit",
-            "rejected_contract",
-        }:
-            mapped_status = "error"
-        attempt = CallAttemptRecord(
-            attempt_id=attempt_id,
-            as_of_session=session,
             ticker=ticker,
-            series=DAILY_SERIES,
-            status=mapped_status,  # type: ignore[arg-type]
-            prediction_id=prediction.prediction_id if prediction is not None else None,
-            audit_passed=result.audit.passed,
-            error=error,
-            created_at=now,
+            providers=providers,
+            graph=graph,
+            now=now,
+            progress_callback=progress_callback,
         )
         store.save_call_attempt(attempt)
         attempts.append(attempt)
@@ -371,8 +481,11 @@ def scan_daily_pool(
 __all__ = [
     "DAILY_CALL_SLOTS",
     "DAILY_MAX_POSITIONS",
+    "RETRY_503_DELAY_SECONDS",
     "daily_call_attempt_id",
+    "is_llm_503_attempt",
     "pool_scan_id",
     "rank_pool",
+    "retry_daily_503_attempts",
     "scan_daily_pool",
 ]

@@ -37,7 +37,12 @@ from copilot.config import BENCHMARK_TICKER, DEFAULT_WATCHLIST, Settings, get_se
 from copilot.engines.screener import DAILY_TRADING_POOL
 from copilot.ingest.market_data import CSVProvider, YFinanceProvider
 from copilot.predict.contract import latest_session
-from copilot.predict.daily import DAILY_CALL_SLOTS, scan_daily_pool
+from copilot.predict.daily import (
+    DAILY_CALL_SLOTS,
+    RETRY_503_DELAY_SECONDS,
+    retry_daily_503_attempts,
+    scan_daily_pool,
+)
 from copilot.predict.paper import (
     DAILY_COHORT,
     DAILY_MAX_POSITIONS,
@@ -126,6 +131,7 @@ def run_daily_loop(
     report_dir: Path | str | None = None,
     debate_enabled: bool = False,
     max_audit_attempts: int = 2,
+    retry_503_delay_seconds: float = RETRY_503_DELAY_SECONDS,
     progress_callback: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run the full idempotent post-close loop for one trading session."""
@@ -178,6 +184,23 @@ def run_daily_loop(
         debate_enabled=debate_enabled,
         progress_callback=progress_callback,
     )
+    # 3b) Post-scan rescan: retry only transient LLM HTTP 503 attempts, spaced out by
+    # one minute by default so the key pool can recover. Audit rejections are final.
+    retried = retry_daily_503_attempts(
+        store,
+        session=session,
+        providers=providers,
+        llm=llm,
+        now_utc=now,
+        max_audit_attempts=max_audit_attempts,
+        debate_enabled=debate_enabled,
+        delay_seconds=retry_503_delay_seconds,
+        progress_callback=progress_callback,
+    )
+    if retried:
+        by_id = {a.attempt_id: a for a in attempts}
+        by_id.update({a.attempt_id: a for a in retried})
+        attempts = list(by_id.values())
     daily_orders = queue_orders_for_session(
         store,
         cohort=DAILY_COHORT,
@@ -273,6 +296,8 @@ def run_daily_loop(
         "call_slots": scan.call_slots,
         "attempt_counts": dict(attempt_counts),
         "attempts": [a.model_dump(mode="json") for a in attempts],
+        "retry_503_attempted": len(retried),
+        "retry_503_recovered": sum(1 for a in retried if a.status in {"recorded", "duplicate"}),
         "daily_orders_created": len(daily_orders),
         "weekly_ran": bool(weekly_rows),
         "weekly_call_statuses": dict(Counter(str(r.get("status")) for r in weekly_rows)),
@@ -313,6 +338,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report-dir", default=None, help="override report output directory")
     parser.add_argument("--debate", action="store_true", help="enable bull/bear debate (extra LLM calls)")
     parser.add_argument("--max-audit-attempts", type=int, default=2)
+    parser.add_argument(
+        "--retry-503-delay",
+        type=float,
+        default=RETRY_503_DELAY_SECONDS,
+        help="seconds to wait between post-scan retries of LLM 503 failures (default: 60)",
+    )
     return parser
 
 
@@ -362,6 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report_dir=report_dir,
             debate_enabled=args.debate,
             max_audit_attempts=args.max_audit_attempts,
+            retry_503_delay_seconds=args.retry_503_delay,
             progress_callback=lambda msg: print(f"[loop] {msg}", flush=True),
         )
     except LoopSafetyError as exc:
@@ -378,6 +410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(
         f"  daily_orders={summary['daily_orders_created']} "
+        f"retry_503={summary['retry_503_attempted']}/{summary['retry_503_recovered']} "
         f"weekly_ran={summary['weekly_ran']} "
         f"weekly_statuses={summary['weekly_call_statuses']} "
         f"weekly_orders={summary['weekly_orders_created']} "

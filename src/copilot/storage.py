@@ -1022,6 +1022,30 @@ class CopilotStore:
             except sqlite3.IntegrityError as exc:
                 raise DuplicateRecordError(f"call attempt {attempt.attempt_id!r} already recorded") from exc
 
+    def replace_error_call_attempt(self, attempt: CallAttemptRecord) -> bool:
+        """Replace a failed ``error`` attempt after a bounded retry (never other statuses).
+
+        Returns ``True`` when an error row was replaced. Recorded, duplicate, audit-rejected,
+        contract-rejected and missing-price rows are immutable through this method.
+        """
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE call_attempts
+                   SET status = ?, prediction_id = ?, audit_passed = ?, error = ?, created_at = ?
+                 WHERE attempt_id = ? AND status = 'error'
+                """,
+                (
+                    attempt.status,
+                    attempt.prediction_id,
+                    None if attempt.audit_passed is None else int(attempt.audit_passed),
+                    attempt.error,
+                    _dt(attempt.created_at),
+                    attempt.attempt_id,
+                ),
+            )
+            return cursor.rowcount > 0
+
     @staticmethod
     def _row_to_call_attempt(row: sqlite3.Row) -> CallAttemptRecord:
         return CallAttemptRecord(

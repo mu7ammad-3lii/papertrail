@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 from starlette.testclient import TestClient
 
-from copilot.agents.llm import LLMClient
+from copilot.agents.llm import LLMClient, LLMError
 from copilot.config import Settings
 from copilot.engines.screener import (
     DAILY_TRADING_POOL,
@@ -24,6 +24,7 @@ from copilot.engines.screener import (
     EXTENDED_DISCOVERY_UNIVERSE,
 )
 from copilot.ingest.market_data import CSVProvider, MarketDataError
+from copilot.predict import daily as daily_mod
 from copilot.predict import loop as loop_mod
 from copilot.predict.contract import (
     DAILY_SERIES,
@@ -34,8 +35,10 @@ from copilot.predict.daily import (
     DAILY_CALL_SLOTS,
     DAILY_MAX_POSITIONS,
     daily_call_attempt_id,
+    is_llm_503_attempt,
     pool_scan_id,
     rank_pool,
+    retry_daily_503_attempts,
     scan_daily_pool,
 )
 from copilot.predict.paper import (
@@ -65,6 +68,7 @@ from copilot.predict.reports import (
     write_weekly_report,
 )
 from copilot.predict.runner import default_providers
+from copilot.schemas.paper import CallAttemptRecord, PoolScanRecord
 from copilot.schemas.predictions import Direction, Prediction
 from copilot.storage import CopilotStore
 from copilot.ui import data as ui_data
@@ -570,6 +574,168 @@ def test_daily_scan_records_audited_one_day_calls_idempotently(tmp_path: Path) -
     assert len(store.list_predictions(series=DAILY_SERIES)) == 2
     assert len(store.list_pool_scans()) == 1
     assert len(store.list_research_runs()) == 2
+
+
+def test_retry_503_rescans_only_transient_llm_503_with_minute_spacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(data_dir=FIXTURES.parent, db_path=tmp_path / "scratch.sqlite")
+    store = CopilotStore(settings.db_path)
+    providers = default_providers(offline=True, tickers=["NVDA", "MSFT", "AAPL"], settings=settings)
+    llm = LLMClient(settings, stub=True)
+    real_research = daily_mod.run_research
+    failing = {"NVDA", "MSFT"}
+
+    def flaky_run_research(ticker, session, **kwargs):
+        if ticker in failing:
+            raise LLMError(
+                "Google request failed for gemini-3.5-flash-lite: "
+                "InternalServerError: Error code: 503"
+            )
+        return real_research(ticker, session, **kwargs)
+
+    monkeypatch.setattr(daily_mod, "run_research", flaky_run_research)
+    scan, attempts = scan_daily_pool(
+        store,
+        session=FIXTURE_AS_OF,
+        providers=providers,
+        llm=llm,
+        settings=settings,
+        now_utc=NOW,
+        pool=("NVDA", "MSFT", "AAPL"),
+        call_slots=3,
+    )
+    assert set(scan.selected) == {"NVDA", "MSFT", "AAPL"}
+    by_ticker = {a.ticker: a for a in attempts}
+    assert by_ticker["AAPL"].status == "recorded"
+    for ticker in ("NVDA", "MSFT"):
+        assert by_ticker[ticker].status == "error"
+        assert is_llm_503_attempt(by_ticker[ticker]) is True
+
+    # The transient outage clears before the post-scan rescan pass.
+    failing.clear()
+    sleeps: list[float] = []
+    updated = retry_daily_503_attempts(
+        store,
+        session=FIXTURE_AS_OF,
+        providers=providers,
+        llm=llm,
+        now_utc=NOW,
+        delay_seconds=60,
+        sleep_fn=sleeps.append,
+    )
+    assert sleeps == [60.0]  # one-minute gap between the two 503 retries
+    assert {a.ticker for a in updated} == {"NVDA", "MSFT"}
+    assert all(a.status == "recorded" and a.prediction_id for a in updated)
+    assert all(store.get_call_attempt(a.attempt_id).status == "recorded" for a in updated)
+    assert len(store.list_predictions(series=DAILY_SERIES)) == 3
+    # Second rescan finds no remaining 503 rows and does nothing.
+    assert (
+        retry_daily_503_attempts(
+            store,
+            session=FIXTURE_AS_OF,
+            providers=providers,
+            llm=llm,
+            now_utc=NOW,
+            sleep_fn=lambda _: pytest.fail("no retry should sleep"),
+        )
+        == []
+    )
+
+
+def test_retry_503_leaves_audit_rejections_and_other_errors_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(data_dir=FIXTURES.parent, db_path=tmp_path / "scratch.sqlite")
+    store = CopilotStore(settings.db_path)
+    providers = default_providers(offline=True, tickers=["NVDA", "MSFT", "AAPL"], settings=settings)
+    llm = LLMClient(settings, stub=True)
+    store.save_pool_scan(
+        PoolScanRecord(
+            scan_id=pool_scan_id(FIXTURE_AS_OF),
+            as_of_session=FIXTURE_AS_OF,
+            pool_name=DAILY_TRADING_POOL_VERSION,
+            pool_size=3,
+            call_slots=3,
+            screened=3,
+            selected=["NVDA", "MSFT", "AAPL"],
+            ranking=[],
+            warnings=[],
+            created_at=NOW,
+        )
+    )
+    rows = {
+        "NVDA": ("rejected_audit", "1 ungrounded number(s) in prose: 14"),
+        "MSFT": ("error", "LLMError: rate limit persisted for all keys"),
+        "AAPL": (
+            "error",
+            "LLMError: Google request failed for gemini-3.5-flash-lite: "
+            "InternalServerError: Error code: 503",
+        ),
+    }
+    for ticker, (status, error) in rows.items():
+        store.save_call_attempt(
+            CallAttemptRecord(
+                attempt_id=daily_call_attempt_id(FIXTURE_AS_OF, ticker),
+                as_of_session=FIXTURE_AS_OF,
+                ticker=ticker,
+                series=DAILY_SERIES,
+                status=status,  # type: ignore[arg-type]
+                error=error,
+                created_at=NOW,
+            )
+        )
+    sleeps: list[float] = []
+    updated = retry_daily_503_attempts(
+        store,
+        session=FIXTURE_AS_OF,
+        providers=providers,
+        llm=llm,
+        now_utc=NOW,
+        delay_seconds=60,
+        sleep_fn=sleeps.append,
+    )
+    assert sleeps == []
+    assert [a.ticker for a in updated] == ["AAPL"]
+    assert updated[0].status == "recorded"
+    assert store.get_call_attempt(daily_call_attempt_id(FIXTURE_AS_OF, "NVDA")).status == "rejected_audit"
+    assert store.get_call_attempt(daily_call_attempt_id(FIXTURE_AS_OF, "MSFT")).status == "error"
+    # A recorded row is immutable through the error-replacement helper.
+    assert store.replace_error_call_attempt(updated[0]) is False
+    assert store.get_call_attempt(daily_call_attempt_id(FIXTURE_AS_OF, "AAPL")).status == "recorded"
+
+
+def test_daily_loop_retries_503_attempts_after_initial_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, store, providers, llm = _loop_env(tmp_path)
+    monkeypatch.setattr(loop_mod, "DEFAULT_WATCHLIST", ("NVDA", "MSFT"))
+    real_research = daily_mod.run_research
+    first_attempt = {"NVDA", "MSFT", "AAPL"}
+
+    def flaky_run_research(ticker, session, **kwargs):
+        if ticker in first_attempt:
+            first_attempt.discard(ticker)
+            raise LLMError("Google request failed: InternalServerError: Error code: 503")
+        return real_research(ticker, session, **kwargs)
+
+    monkeypatch.setattr(daily_mod, "run_research", flaky_run_research)
+    summary = loop_mod.run_daily_loop(
+        store,
+        as_of=date(2026, 12, 16),
+        providers=providers,
+        llm=llm,
+        settings=settings,
+        offline=True,
+        now_utc=NOW,
+        pool=("NVDA", "MSFT", "AAPL"),
+        write_reports=False,
+        retry_503_delay_seconds=0,
+    )
+    assert summary["attempt_counts"] == {"recorded": 3}
+    assert summary["retry_503_attempted"] == 3
+    assert summary["retry_503_recovered"] == 3
+    assert len(store.list_predictions(series=DAILY_SERIES)) == 3
 
 
 def test_daily_contract_rejects_non_one_day_horizon() -> None:

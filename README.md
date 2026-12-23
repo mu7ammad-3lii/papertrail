@@ -216,9 +216,17 @@ A pre-registered, frozen evaluation contract (no cherry-picking after the fact):
   `pool_scans` snapshot with the full ranking/selection/exclusion reasons. Every
   selected slot gets one `call_attempts` row (`recorded`, `duplicate`,
   `rejected_audit`, `rejected_contract`, `missing_price`, `error`); missing or
-  rejected calls are logged coverage misses and never backfilled. Re-running a
-  session is idempotent (existing scan + attempts are returned, no duplicate LLM
-  calls). Existing `weekly_primary` history is untouched.
+  audit-rejected calls are logged coverage misses and never backfilled or retried
+  (an audit rejection is a deterministic verdict on the draft, not an infrastructure
+  fault). After the initial slate finishes, the loop rescans that session's selected
+  attempts and retries **only** `error` rows whose stored error is an LLM HTTP `503`,
+  sleeping 60 seconds between each retried ticker (`--retry-503-delay`, default 60;
+  each ticker is retried at most once per loop invocation). Other errors, contract
+  rejections and audit rejections are left untouched; a completed retry replaces its
+  `error` attempt row with the final status. Re-running a session is idempotent
+  (existing scan + attempts are returned, any remaining 503 rows get another spaced
+  retry pass, no duplicate accepted calls). Existing `weekly_primary` history is
+  untouched.
 - **Discovery series `discovery`** — one call per audited exploratory trade idea
   from a Discovery scan. Discovery scans only **untracked** names: the fixed
   watchlist and any ticker that already has a `weekly_primary` call are excluded
@@ -308,10 +316,13 @@ calendar:
    costs, turnover and benchmark close. Re-running is idempotent; a missed entry
    session becomes a skip and is never filled late.
 3. **Scour the fixed pool** — deterministic ranking + top-25 audited 1-day calls,
-   logged in `pool_scans` and `call_attempts`; up to 10 highest-confidence non-flat
-   passing calls become virtual `daily` orders for the next open and same-day close.
-   Flat calls (`up` → buy, `down` → short, `flat` → no position) never trade.
-   Sizing is 4.5% of current NAV per position, integer shares, max 10 positions.
+   logged in `pool_scans` and `call_attempts`; after the slate, rescans and retries
+   only LLM HTTP 503 failures with a 60-second gap between retries (audit rejections
+   stay final and are never rerun). Up to 10 highest-confidence non-flat passing calls
+   (including recovered retries) become virtual `daily` orders for the next open and
+   same-day close. Flat calls (`up` → buy, `down` → short, `flat` → no position)
+   never trade. Sizing is 4.5% of current NAV per position, integer shares, max 10
+   positions.
 4. **Weekly cohort** — only on the last session of a week: run the watchlist
    `weekly_primary` calls and queue up to 10 passing non-flat calls as a separate
    `weekly` cohort (signal Friday close → Monday open → planned exit the 5th session
