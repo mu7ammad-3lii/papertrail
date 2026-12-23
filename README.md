@@ -298,7 +298,9 @@ calendar:
 
 1. **Data readiness** — resolve the latest NYSE session for `--as-of`, prefetch the
    pool + benchmark (forcing a refresh), and abort loudly if the SPY bar for that
-   session is missing instead of recording a slate of stale calls.
+   session is missing instead of recording a slate of stale calls. If Yahoo leaves the
+   latest completed daily bar with a null Close but exposes a matching 16:00 ET
+   `regularMarketPrice`, the provider repairs that last bar from the quote metadata.
 2. **Settle the virtual ledger** — fill queued orders at today's open with explicit
    slippage (5 bps) and commission ($0.005/share, $1 minimum), close positions due
    today at today's close, mark remaining positions to market, and append a
@@ -331,7 +333,14 @@ anywhere), `--offline`/`--stub-llm` is refused against the live DB (`LoopSafetyE
 exit code 2), and the stub/offline smoke path must use a scratch `--db`. Reports can
 be regenerated without recording calls via `--mode daily-report` / `--mode
 weekly-report` (with `--db`, `--as-of`, `--offline`, `--report-dir`). Output appends
-to `data/logs/paper_loop.log`. Schedule it after the daily resolver, e.g. crontab
+to `data/logs/paper_loop.log`. Run without `--as-of`, the loop targets the latest
+NYSE session whose regular 16:00 ET close has already passed
+(`latest_completed_session`, DST-aware): a 23:50 EET run handles that day's session,
+and an unattended catch-up the next morning (before 16:00 ET) still handles the
+previous session and can queue orders for the upcoming open. On Windows the
+`TradingCopilotDailyLoop` task allows starting on battery, starts when available and
+requests wake-to-run; a missed entry session is still skipped rather than filled
+late. Schedule it after the daily resolver, e.g. crontab
 `50 23 * * 1-5 /home/muhammad/trading/scripts/daily_loop.sh` (or a Windows Task
 Scheduler task running `wsl.exe -d Ubuntu -- bash
 /home/muhammad/trading/scripts/daily_loop.sh`). `--no-weekly` skips weekly calls and

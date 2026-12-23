@@ -21,9 +21,10 @@ fills/closes/snapshots nor backfills a missed entry session.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -102,6 +103,23 @@ def latest_expected_session(as_of: date) -> date:
     if not dates:
         raise ValueError(f"no NYSE session on or before {as_of.isoformat()}")
     return dates[-1]
+
+
+def latest_completed_session(now_utc: datetime | None = None) -> date:
+    """Latest NYSE session whose regular 16:00 ET close has passed.
+
+    Unlike :func:`latest_expected_session` (a pure date helper), this is clock-aware so a
+    catch-up run in the morning targets the previous completed session instead of the
+    not-yet-closed current one. Uses America/New_York, so DST shifts are handled.
+    """
+    now = now_utc or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    eastern = now.astimezone(ZoneInfo("America/New_York"))
+    anchor = eastern.date()
+    if eastern.time() < time(16, 0):
+        anchor -= timedelta(days=1)
+    return latest_expected_session(anchor)
 
 
 # --------------------------------------------------------------------------- #
@@ -701,6 +719,7 @@ __all__ = [
     "commission_for",
     "fill_id_for",
     "is_last_session_of_week",
+    "latest_completed_session",
     "latest_expected_session",
     "next_session",
     "open_positions",

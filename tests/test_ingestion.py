@@ -20,7 +20,15 @@ from copilot.ingest.edgar import (
     is_event_filing,
     parse_full_text_hits,
 )
-from copilot.ingest.market_data import CSVProvider, MarketDataError, YFinanceProvider, normalize_prices
+from copilot.ingest.market_data import (
+    CSVProvider,
+    MarketDataError,
+    YFinanceProvider,
+    _auto_adjust_frame,
+    _meta_session,
+    _patch_last_close,
+    normalize_prices,
+)
 from copilot.ingest.news import (
     NewsAggregator,
     NewsError,
@@ -296,6 +304,65 @@ def test_normalize_prices_handles_raw_yfinance_shape() -> None:
 
     with pytest.raises(MarketDataError):
         normalize_prices(out.drop(columns=["high"]))
+
+
+def test_patch_last_close_uses_quote_metadata_only_for_matching_session() -> None:
+    idx = pd.to_datetime(["2026-12-21", "2026-12-22"])
+    raw = pd.DataFrame(
+        {
+            "Open": [100.0, 101.0],
+            "High": [101.0, 102.0],
+            "Low": [99.0, 100.0],
+            "Close": [100.5, float("nan")],
+            "Adj Close": [100.5, float("nan")],
+            "Volume": [10.0, 20.0],
+        },
+        index=idx,
+    )
+    meta = {
+        "regularMarketPrice": 101.75,
+        "regularMarketTime": pd.Timestamp("2026-12-22 16:00:00-0500", tz="America/New_York"),
+        "exchangeTimezoneName": "America/New_York",
+    }
+    patched = _patch_last_close(raw, meta, patch_adj_close=True)
+    assert patched is not None
+    assert patched["Close"].iloc[-1] == 101.75
+    assert patched["Adj Close"].iloc[-1] == 101.75
+    assert _meta_session(meta) == date(2026, 12, 22)
+
+    # A stale quote from a different session must never fill the new bar.
+    stale = dict(
+        meta,
+        regularMarketTime=pd.Timestamp("2026-12-21 16:00:00-0500", tz="America/New_York"),
+    )
+    stale_result = _patch_last_close(raw, stale)
+    assert stale_result is not None and pd.isna(stale_result["Close"].iloc[-1])
+
+    # A row that already has a close is left untouched.
+    complete = raw.copy()
+    complete.iloc[-1, complete.columns.get_loc("Close")] = 101.5
+    complete_result = _patch_last_close(complete, meta)
+    assert complete_result is not None and complete_result["Close"].iloc[-1] == 101.5
+
+
+def test_auto_adjust_frame_matches_adj_close_ratio() -> None:
+    idx = pd.to_datetime(["2026-12-21", "2026-12-22"])
+    raw = pd.DataFrame(
+        {
+            "Open": [100.0, 110.0],
+            "High": [102.0, 112.0],
+            "Low": [98.0, 108.0],
+            "Close": [100.0, 110.0],
+            "Adj Close": [50.0, 110.0],
+            "Volume": [10.0, 20.0],
+        },
+        index=idx,
+    )
+    out = _auto_adjust_frame(raw)
+    assert list(out.columns) == ["Open", "High", "Low", "Close", "Volume"]
+    assert out["Open"].tolist() == [50.0, 110.0]
+    assert out["Close"].tolist() == [50.0, 110.0]
+    assert out["Volume"].tolist() == [10.0, 20.0]
 
 
 # ---------------------------------------------------------------------------

@@ -46,6 +46,7 @@ from copilot.predict.paper import (
     WEEKLY_COHORT,
     commission_for,
     is_last_session_of_week,
+    latest_completed_session,
     latest_expected_session,
     next_session,
     paper_summary,
@@ -168,6 +169,19 @@ def test_nyse_calendar_helpers_are_holiday_aware() -> None:
     # Weekend anchor resolves to the previous completed session.
     assert latest_expected_session(date(2026, 12, 20)) == date(2026, 12, 18)
     assert latest_expected_session(date(2026, 12, 25)) == date(2026, 12, 24)
+
+
+def test_latest_completed_session_is_clock_and_dst_aware() -> None:
+    # Winter (EST): 16:50 ET = 21:50 UTC; 03:50 ET next morning = 08:50 UTC.
+    assert latest_completed_session(datetime(2026, 12, 22, 21, 50, tzinfo=UTC)) == date(2026, 12, 22)
+    assert latest_completed_session(datetime(2026, 12, 23, 8, 50, tzinfo=UTC)) == date(2026, 12, 22)
+    assert latest_completed_session(datetime(2026, 12, 23, 20, 59, tzinfo=UTC)) == date(2026, 12, 22)
+    assert latest_completed_session(datetime(2026, 12, 23, 21, 5, tzinfo=UTC)) == date(2026, 12, 23)
+    # Summer (EDT): 16:30 ET = 20:30 UTC; before the 16:00 ET close is still the prior session.
+    assert latest_completed_session(datetime(2026, 7, 15, 20, 30, tzinfo=UTC)) == date(2026, 7, 15)
+    assert latest_completed_session(datetime(2026, 7, 15, 19, 30, tzinfo=UTC)) == date(2026, 7, 14)
+    # Weekend resolves to Friday's completed session.
+    assert latest_completed_session(datetime(2026, 12, 20, 15, 0, tzinfo=UTC)) == date(2026, 12, 18)
 
 
 # --------------------------------------------------------------------------- #

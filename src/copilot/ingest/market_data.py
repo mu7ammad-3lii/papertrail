@@ -5,17 +5,20 @@ placeholder: everything goes through the :class:`MarketDataProvider` protocol
 so a licensed feed can be dropped in later without touching the engines.
 
 Price frames are indexed by tz-naive session date (midnight) with lowercase
-columns ``open, high, low, close`` plus ``volume`` when available. yfinance is
-queried with ``auto_adjust=True`` so OHLC are split/dividend adjusted.
+columns ``open, high, low, close`` plus ``volume`` when available. Raw Yahoo
+bars are split/dividend adjusted locally via the Adj Close ratio, and a missing
+last-bar Close can be repaired from Yahoo's quote metadata (the regular-session
+close price) when Yahoo has not yet aggregated the daily close.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import pandas as pd
 
@@ -55,6 +58,115 @@ def _truncate(df: pd.DataFrame, as_of: date | None) -> pd.DataFrame:
     if as_of is None:
         return df
     return df.loc[df.index <= pd.Timestamp(as_of)]
+
+
+def _last_close_missing(frame: pd.DataFrame | None) -> bool:
+    """True when a raw Yahoo frame's last row has no Close value."""
+    if frame is None or frame.empty:
+        return False
+    for column in frame.columns:
+        if str(column).strip().lower() == "close":
+            return bool(pd.isna(frame[column].iloc[-1]))
+    return False
+
+
+def _meta_session(meta: dict[str, Any] | None) -> date | None:
+    """Exchange-local session date of Yahoo's ``regularMarketTime`` metadata."""
+    if not meta:
+        return None
+    ts = meta.get("regularMarketTime")
+    if ts is None:
+        return None
+    try:
+        if isinstance(ts, (int, float)):
+            stamp = pd.Timestamp(ts, unit="s", tz="UTC")
+        else:
+            stamp = pd.Timestamp(ts)
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is not None:
+        tz_name = meta.get("exchangeTimezoneName")
+        if tz_name:
+            try:
+                stamp = stamp.tz_convert(tz_name)
+            except (TypeError, ValueError):
+                pass
+    return stamp.date()
+
+
+def _patch_last_close(
+    frame: pd.DataFrame | None,
+    meta: dict[str, Any] | None,
+    *,
+    patch_adj_close: bool = True,
+) -> pd.DataFrame | None:
+    """Fill a missing last-row close from Yahoo's quote metadata when the dates agree.
+
+    Yahoo sometimes leaves the latest completed session's daily ``Close`` (and therefore
+    ``Adj Close``) null for hours while ``regularMarketPrice`` already holds the 16:00 ET
+    close. Dropping that bar stalls the post-close loop entirely; keeping the stale prior
+    bar would record signals for the wrong session. This repair is deliberately narrow:
+    it only fills the last row, and only when its date matches the quote timestamp.
+    """
+    if frame is None or frame.empty or meta is None:
+        return frame
+    close_col = next((c for c in frame.columns if str(c).strip().lower() == "close"), None)
+    if close_col is None or pd.notna(frame[close_col].iloc[-1]):
+        return frame
+    price = meta.get("regularMarketPrice")
+    if price is None or pd.isna(price):
+        return frame
+    session = _meta_session(meta)
+    try:
+        last_date = pd.Timestamp(frame.index[-1]).date()
+    except (TypeError, ValueError):
+        return frame
+    if session is not None and session != last_date:
+        return frame
+    out = frame.copy()
+    out.iloc[-1, out.columns.get_loc(close_col)] = float(price)
+    if patch_adj_close:
+        adj_col = next((c for c in out.columns if str(c).strip().lower() == "adj close"), None)
+        if adj_col is not None and pd.isna(out[adj_col].iloc[-1]):
+            out.iloc[-1, out.columns.get_loc(adj_col)] = float(price)
+    return out
+
+
+def _auto_adjust_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Adjust raw OHLC by Yahoo's Adj Close ratio (equivalent to ``auto_adjust=True``)."""
+    columns = {str(c).strip().lower(): c for c in frame.columns}
+    close_col = columns.get("close")
+    adj_col = columns.get("adj close")
+    if close_col is None or adj_col is None:
+        return frame
+    out = frame.copy()
+    factor = out[adj_col].astype(float) / out[close_col].astype(float)
+    for name in ("open", "high", "low", "close"):
+        col = columns.get(name)
+        if col is not None:
+            out[col] = out[col].astype(float) * factor
+    drop = [adj_col] + [
+        c for c in out.columns if str(c).strip().lower() in {"dividends", "stock splits", "capital gains"}
+    ]
+    return out.drop(columns=drop, errors="ignore")
+
+
+def _fetch_history_metadata(symbols: Iterable[str], max_workers: int = 6) -> dict[str, dict[str, Any]]:
+    """Fetch Yahoo chart metadata for several symbols concurrently (best-effort)."""
+    import yfinance as yf
+
+    unique = list(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))
+    if not unique:
+        return {}
+
+    def one(symbol: str) -> tuple[str, dict[str, Any] | None]:
+        try:
+            return symbol, dict(yf.Ticker(symbol).get_history_metadata() or {})
+        except Exception:  # noqa: BLE001 — optional close repair; failure drops only that bar
+            return symbol, None
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(unique))) as pool:
+        return {symbol: meta for symbol, meta in pool.map(one, unique) if meta}
 
 
 class CSVProvider:
@@ -135,10 +247,19 @@ class YFinanceProvider:
     def _download(self, ticker: str) -> pd.DataFrame:
         import yfinance as yf  # lazy: heavy import, not needed for cached/offline runs
 
-        raw = yf.Ticker(ticker).history(period=self.period, interval="1d", auto_adjust=True, actions=False)
+        quote = yf.Ticker(ticker)
+        raw = quote.history(period=self.period, interval="1d", auto_adjust=False, actions=False)
         if raw is None or raw.empty:
             raise MarketDataError(f"yfinance returned no data for {ticker}")
-        return normalize_prices(raw)
+        if _last_close_missing(raw):
+            try:
+                meta = dict(quote.get_history_metadata() or {})
+            except Exception:  # noqa: BLE001 — if metadata fails the incomplete row is dropped
+                meta = None
+            patched = _patch_last_close(raw, meta, patch_adj_close=True)
+            if patched is not None:
+                raw = patched
+        return normalize_prices(_auto_adjust_frame(raw))
 
     def prefetch(self, tickers: Iterable[str], *, refresh: bool = False) -> None:
         """Warm the on-disk cache for many tickers with one batched download.
@@ -162,7 +283,7 @@ class YFinanceProvider:
                 needed,
                 period=self.period,
                 interval="1d",
-                auto_adjust=True,
+                auto_adjust=False,
                 actions=False,
                 progress=False,
                 group_by="ticker",
@@ -173,10 +294,25 @@ class YFinanceProvider:
         if raw is None or raw.empty:
             return
         multi = isinstance(raw.columns, pd.MultiIndex)
+        frames: dict[str, pd.DataFrame] = {}
+        pending_meta: list[str] = []
         for sym in needed:
             try:
                 frame = raw[sym] if multi else raw
-                normalized = normalize_prices(frame.dropna(how="all"))
+            except KeyError:
+                continue
+            if frame is None or frame.empty:
+                continue
+            frames[sym] = frame
+            if _last_close_missing(frame):
+                pending_meta.append(sym)
+        metas = _fetch_history_metadata(pending_meta) if pending_meta else {}
+        for sym, frame in frames.items():
+            patched = _patch_last_close(frame, metas.get(sym), patch_adj_close=True)
+            if patched is not None:
+                frame = patched
+            try:
+                normalized = normalize_prices(_auto_adjust_frame(frame).dropna(how="all"))
             except (KeyError, MarketDataError, ValueError):
                 continue
             if normalized.empty:

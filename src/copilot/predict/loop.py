@@ -44,6 +44,7 @@ from copilot.predict.paper import (
     WEEKLY_COHORT,
     WEEKLY_MAX_POSITIONS,
     is_last_session_of_week,
+    latest_completed_session,
     latest_expected_session,
     paper_summary,
     process_paper_session,
@@ -135,7 +136,7 @@ def run_daily_loop(
             "use a scratch/demo --db path for stub runs"
         )
     now = now_utc or datetime.now(UTC)
-    anchor = as_of or now.date()
+    anchor = as_of or latest_completed_session(now)
     session = latest_expected_session(anchor)
     pool_tickers = [t.upper() for t in pool]
     providers = providers or default_providers(
@@ -326,7 +327,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode in {"daily-report", "weekly-report"}:
         provider = _report_provider(settings, offline=args.offline)
         if args.mode == "daily-report":
-            session = latest_expected_session(args.as_of or now.date())
+            session = latest_expected_session(args.as_of or latest_completed_session(now))
             paths = write_daily_report(
                 store,
                 session=session,
