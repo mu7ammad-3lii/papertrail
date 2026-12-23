@@ -5,6 +5,10 @@ both the prediction's entry session and the outcome's exit session are strictly 
 the new prediction's ``as_of_session`` — so no outcome that was still open (or in the future)
 can ever leak into a prompt. This is the look-ahead guard.
 
+Resolved cases are materialized as immutable cards in the indexed ``memory_cases`` table
+(derived from the append-only prediction/outcome/review logs) so retrieval reads one
+as-of slice instead of re-scanning every raw table for each ticker.
+
 The digest contains:
 
 * series-wide reliability (hit rate, mean confidence, calibration gap, Brier skill, bins)
@@ -30,48 +34,47 @@ from typing import Any
 import pandas as pd
 
 from copilot.config import BENCHMARK_TICKER, get_settings
-from copilot.predict.attribution import classify_failure, failure_mode_counts, review_pending_outcomes
+from copilot.predict.attribution import (
+    failure_mode_counts,
+    memory_case_from_resolved,
+    review_pending_outcomes,
+)
 from copilot.predict.calibration import (
     N_MEMORY_RETRIEVAL,
-    reliability_report,
-    resolved_pairs,
+    reliability_report_rows,
 )
 from copilot.predict.contract import HORIZON_PRIMARY_DAYS, PRIMARY_SERIES
-from copilot.schemas.predictions import FailureMode, Outcome, Prediction
-from copilot.storage import CopilotStore
+from copilot.schemas.predictions import FailureMode, MemoryCase
+from copilot.storage import CopilotStore, DuplicateRecordError
 
 
 def _failure_mode_order() -> tuple[str, ...]:
     return tuple(mode.value for mode in FailureMode)
 
+
 #: How many resolved cases are included in the digest.
 DEFAULT_MEMORY_CASES = 5
 
 
-def _case_dict(prediction: Prediction, outcome: Outcome, review: Any | None) -> dict[str, Any]:
-    failure_mode = (
-        review.failure_mode
-        if review is not None
-        else classify_failure(prediction, outcome).value
-    )
+def _case_dict(case: MemoryCase) -> dict[str, Any]:
     return {
-        "session": prediction.as_of_session.isoformat(),
-        "exit_session": outcome.exit_session.isoformat(),
-        "ticker": prediction.ticker,
-        "call": prediction.direction.value,
-        "confidence": round(float(prediction.confidence), 3),
-        "realized": outcome.label.value,
-        "return_pct": round(outcome.return_frac * 100.0, 2),
-        "deadband_pct": round(outcome.deadband * 100.0, 2),
-        "hit": prediction.direction == outcome.label,
-        "failure_mode": failure_mode,
-        "blamed_claims": list(review.blamed_claims) if review is not None else [],
-        "note": review.note if review is not None else "",
+        "session": case.as_of_session.isoformat(),
+        "exit_session": case.exit_session.isoformat(),
+        "ticker": case.ticker,
+        "call": case.direction,
+        "confidence": round(float(case.confidence), 3),
+        "realized": case.realized_label,
+        "return_pct": round(case.return_frac * 100.0, 2),
+        "deadband_pct": round(case.deadband * 100.0, 2),
+        "hit": case.hit,
+        "failure_mode": case.failure_mode,
+        "blamed_claims": list(case.blamed_claims),
+        "note": case.note,
     }
 
 
-def _stats(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str, Any]:
-    n = len(pairs)
+def _stats(cases: Sequence[MemoryCase]) -> dict[str, Any]:
+    n = len(cases)
     if n == 0:
         return {
             "n": 0,
@@ -79,14 +82,67 @@ def _stats(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str, Any]:
             "mean_confidence": None,
             "calibration_gap": None,
         }
-    hits = sum(1 for p, o in pairs if p.direction == o.label) / n
-    mean_conf = sum(float(p.confidence) for p, _ in pairs) / n
+    hits = sum(1 for case in cases if case.hit) / n
+    mean_conf = sum(float(case.confidence) for case in cases) / n
     return {
         "n": n,
         "hit_rate": round(hits, 4),
         "mean_confidence": round(mean_conf, 4),
         "calibration_gap": round(hits - mean_conf, 4),
     }
+
+
+def _mode_counts(cases: Sequence[MemoryCase]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for case in cases:
+        counts[case.failure_mode] = counts.get(case.failure_mode, 0) + 1
+    return {mode: counts[mode] for mode in _failure_mode_order() if mode in counts}
+
+
+def sync_memory_cases(
+    store: CopilotStore,
+    *,
+    series: str | None = None,
+    horizon_days: int | None = None,
+) -> int:
+    """Materialize missing case cards from reviewed resolved outcomes. Idempotent.
+
+    Only outcomes that already have a deterministic post-mortem are materialized: a
+    benchmark-free fallback card could not later be replaced because ``memory_cases`` is
+    append-only, and deferred historical reviews must not freeze future outcomes early.
+    Stub/demo predictions never enter the case store. Returns the number of cases created.
+    """
+    existing = store.list_memory_case_keys()
+    predictions = {p.prediction_id: p for p in store.list_predictions(series=series)}
+    reviews = {
+        (r.prediction_id, r.horizon_days): r
+        for r in store.list_outcome_reviews(series=series)
+    }
+    created = 0
+    for outcome in store.list_outcomes(horizon_days=horizon_days):
+        key = (outcome.prediction_id, outcome.horizon_days)
+        if key in existing:
+            continue
+        prediction = predictions.get(outcome.prediction_id)
+        if prediction is None:
+            continue
+        if series is not None and prediction.series != series:
+            continue
+        if horizon_days is not None and outcome.horizon_days != horizon_days:
+            continue
+        if prediction.model_slug == "stub":
+            continue
+        review = reviews.get(key)
+        if review is None:
+            continue
+        case = memory_case_from_resolved(prediction, outcome, review)
+        try:
+            store.save_memory_case(case)
+        except DuplicateRecordError:  # pragma: no cover - concurrent writer
+            continue
+        existing.add(key)
+        created += 1
+    return created
 
 
 def _guidance(digest: dict[str, Any]) -> str:
@@ -135,45 +191,23 @@ def build_memory_digest(
 ) -> dict[str, Any]:
     """Build the as-of-safe memory digest for one ticker/series/session.
 
-    Only resolved outcomes with ``exit_session < as_of_session`` are included. When
-    ``ticker`` is ``None`` the digest is series-wide only.
+    Reads one indexed slice from ``memory_cases``: same series and horizon, prediction
+    entered strictly before ``as_of_session`` and outcome exited strictly before it. Stub
+    calls are excluded. When ``ticker`` is ``None`` the digest is series-wide only.
     """
-    predictions = store.list_predictions(series=series)
-    outcomes = store.list_outcomes(horizon_days=horizon_days)
-    reviews = {
-        (r.prediction_id, r.horizon_days): r
-        for r in store.list_outcome_reviews(series=series)
-    }
-    pairs = resolved_pairs(
-        predictions,
-        outcomes,
+    cases = store.list_memory_cases(
         series=series,
         horizon_days=horizon_days,
         as_of_session=as_of_session,
     )
-    report = reliability_report(pairs)
+    report = reliability_report_rows(
+        [(case.direction, case.confidence, case.realized_label) for case in cases]
+    )
     wanted = ticker.upper() if ticker else None
-    pairs_sorted = sorted(pairs, key=lambda pair: (pair[1].exit_session, pair[0].prediction_id))
-
-    def _mode_counts(subset: Sequence[tuple[Prediction, Outcome]]) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for p, o in subset:
-            review = reviews.get((p.prediction_id, horizon_days))
-            mode = review.failure_mode if review is not None else classify_failure(p, o).value
-            counts[mode] = counts.get(mode, 0) + 1
-        return {mode: counts[mode] for mode in _failure_mode_order() if mode in counts}
-
     # With a ticker: recent cases and stats for that ticker. Without one (discovery scans are
     # cross-ticker): fall back to the series-wide recent cases and failure modes.
-    focus = (
-        [pair for pair in pairs_sorted if pair[0].ticker.upper() == wanted]
-        if wanted is not None
-        else pairs_sorted
-    )
+    focus = [case for case in cases if wanted is None or case.ticker.upper() == wanted]
     recent = focus[-k:] if k > 0 else []
-    cases = [
-        _case_dict(p, o, reviews.get((p.prediction_id, horizon_days))) for p, o in recent
-    ]
     ticker_stats = _stats(focus)
     ticker_stats["failure_mode_counts"] = _mode_counts(focus)
 
@@ -182,7 +216,7 @@ def build_memory_digest(
         "series": series,
         "as_of_session": as_of_session.isoformat(),
         "horizon_days": horizon_days,
-        "available": bool(pairs),
+        "available": bool(cases),
         "n_resolved": report["n"],
         "status": report["status"],
         "status_note": report["status_note"],
@@ -196,10 +230,10 @@ def build_memory_digest(
             "brier_skill": report["brier_skill"],
             "ece": report["ece"],
             "bins": report["bins"],
-            "failure_mode_counts": _mode_counts(pairs_sorted),
+            "failure_mode_counts": _mode_counts(cases),
         },
         "ticker_stats": ticker_stats,
-        "recent_cases": cases,
+        "recent_cases": [_case_dict(case) for case in recent],
     }
     digest["guidance"] = _guidance(digest)
     return digest
@@ -230,12 +264,17 @@ def digest_for_new_prediction(
 
 
 def backfill(store: CopilotStore, *, benchmark_prices: pd.DataFrame | None = None) -> dict[str, Any]:
-    """Create missing outcome reviews, then summarise the memory store."""
+    """Create missing outcome reviews, materialize memory cases, then summarise the store."""
+    cases_before = len(store.list_memory_case_keys())
     newly = review_pending_outcomes(store, benchmark_prices=benchmark_prices)
+    sync_memory_cases(store)
     reviews = store.list_outcome_reviews()
+    cases = store.list_memory_cases()
     return {
         "reviews_created": len(newly),
         "reviews_total": len(reviews),
+        "memory_cases_created": len(cases) - cases_before,
+        "memory_cases_total": len(cases),
         "failure_mode_counts": failure_mode_counts(reviews),
     }
 
@@ -286,6 +325,7 @@ __all__ = [
     "digest_for_new_prediction",
     "main",
     "memory_is_empty",
+    "sync_memory_cases",
 ]
 
 

@@ -23,7 +23,14 @@ from datetime import UTC, date, datetime
 
 import pandas as pd
 
-from copilot.schemas.predictions import Direction, FailureMode, Outcome, OutcomeReview, Prediction
+from copilot.schemas.predictions import (
+    Direction,
+    FailureMode,
+    MemoryCase,
+    Outcome,
+    OutcomeReview,
+    Prediction,
+)
 from copilot.storage import CopilotStore, DuplicateRecordError
 
 #: Benchmark move must be at least this fraction of the realised move to count as regime shift.
@@ -159,6 +166,61 @@ def review_outcome(
     )
 
 
+def memory_case_from_resolved(
+    prediction: Prediction,
+    outcome: Outcome,
+    review: OutcomeReview | None = None,
+    *,
+    created_at: datetime | None = None,
+) -> MemoryCase:
+    """Freeze one resolved prediction/outcome into a compact immutable memory case card.
+
+    Mirrors the deterministic post-mortem exactly when ``review`` is present; without a
+    stored review it falls back to the same benchmark-free classification the memory digest
+    used previously.
+    """
+    if review is not None:
+        failure_mode = review.failure_mode
+        blamed_claims = list(review.blamed_claims)
+        note = review.note
+        benchmark_return = review.benchmark_return
+        excess_return = review.excess_return
+        deadband_breach = review.deadband_breach
+        hit = review.hit
+    else:
+        failure_mode = classify_failure(prediction, outcome).value
+        blamed_claims = []
+        note = ""
+        benchmark_return = None
+        excess_return = None
+        deadband_breach = outcome.label != Direction.FLAT
+        hit = prediction.direction == outcome.label
+    return MemoryCase(
+        prediction_id=prediction.prediction_id,
+        horizon_days=outcome.horizon_days,
+        ticker=prediction.ticker,
+        series=prediction.series,
+        as_of_session=prediction.as_of_session,
+        entry_session=outcome.entry_session,
+        exit_session=outcome.exit_session,
+        direction=prediction.direction.value,
+        confidence=float(prediction.confidence),
+        deadband=outcome.deadband,
+        realized_label=outcome.label.value,
+        return_frac=outcome.return_frac,
+        benchmark_return=benchmark_return,
+        excess_return=excess_return,
+        deadband_breach=deadband_breach,
+        hit=hit,
+        failure_mode=failure_mode,
+        blamed_claims=blamed_claims,
+        note=note,
+        model_slug=prediction.model_slug,
+        payload_hash=prediction.payload_hash,
+        created_at=created_at or datetime.now(UTC),
+    )
+
+
 def review_pending_outcomes(
     store: CopilotStore,
     *,
@@ -195,6 +257,11 @@ def review_pending_outcomes(
             continue
         existing.add(key)
         newly.append(review)
+    # Materialize missing case cards (including legacy outcomes reviewed before the case
+    # store existed) so memory retrieval can use one indexed as-of query.
+    from copilot.predict.memory import sync_memory_cases
+
+    sync_memory_cases(store)
     return newly
 
 
@@ -214,6 +281,7 @@ __all__ = [
     "benchmark_return_between",
     "classify_failure",
     "failure_mode_counts",
+    "memory_case_from_resolved",
     "review_outcome",
     "review_pending_outcomes",
 ]

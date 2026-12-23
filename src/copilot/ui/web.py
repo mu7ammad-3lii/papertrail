@@ -904,6 +904,7 @@ def _discover_response(body: dict[str, Any], settings: Settings) -> JSONResponse
         candidates,
         market_provider=market,
         scan_id=scan_id,
+        memory=memory,
     )
     history = [r.model_dump(mode="json") for r in store.list_discovery_ideas(limit=50)]
     _invalidate_caches()

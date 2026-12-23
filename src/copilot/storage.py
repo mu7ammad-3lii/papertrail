@@ -16,6 +16,7 @@ The database file defaults to ``Settings.db_path`` (``data/copilot.sqlite``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -37,7 +38,13 @@ from copilot.schemas.paper import (
     PaperSnapshot,
     PoolScanRecord,
 )
-from copilot.schemas.predictions import Outcome, OutcomeReview, Prediction
+from copilot.schemas.predictions import (
+    MEMORY_SCHEMA_VERSION,
+    MemoryCase,
+    Outcome,
+    OutcomeReview,
+    Prediction,
+)
 
 SCHEMA_VERSION = 1
 
@@ -63,6 +70,12 @@ def _dt(value: datetime) -> str:
 def _parse_dt(value: str) -> datetime:
     parsed = datetime.fromisoformat(value)
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def memory_digest_hash(digest: dict[str, Any]) -> str:
+    """Canonical SHA-256 of an as-of memory digest snapshot (key-order independent)."""
+    canonical = json.dumps(digest, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class ResearchRunRecord(BaseModel):
@@ -417,6 +430,44 @@ CREATE TABLE IF NOT EXISTS paper_snapshots (
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_paper_snapshots_session ON paper_snapshots(cohort, session);
+
+CREATE TABLE IF NOT EXISTS memory_cases (
+    prediction_id TEXT NOT NULL REFERENCES predictions(prediction_id),
+    horizon_days INTEGER NOT NULL,
+    ticker TEXT NOT NULL,
+    series TEXT NOT NULL,
+    as_of_session TEXT NOT NULL,
+    entry_session TEXT NOT NULL,
+    exit_session TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    deadband REAL NOT NULL,
+    realized_label TEXT NOT NULL,
+    return_frac REAL NOT NULL,
+    benchmark_return REAL,
+    excess_return REAL,
+    deadband_breach INTEGER NOT NULL,
+    hit INTEGER NOT NULL,
+    failure_mode TEXT NOT NULL,
+    blamed_claims TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    model_slug TEXT,
+    payload_hash TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (prediction_id, horizon_days)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_cases_asof
+    ON memory_cases(series, horizon_days, exit_session, ticker);
+CREATE INDEX IF NOT EXISTS idx_memory_cases_ticker
+    ON memory_cases(series, horizon_days, ticker, exit_session);
+
+CREATE TABLE IF NOT EXISTS prediction_memory (
+    prediction_id TEXT PRIMARY KEY REFERENCES predictions(prediction_id),
+    schema_version INTEGER NOT NULL,
+    digest_hash TEXT NOT NULL,
+    digest_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 #: Tables whose rows are written once and must never be rewritten or deleted.
@@ -437,6 +488,8 @@ _APPEND_ONLY_TABLES: tuple[str, ...] = (
     "paper_positions",
     "paper_closes",
     "paper_snapshots",
+    "memory_cases",
+    "prediction_memory",
 )
 
 
@@ -577,21 +630,59 @@ class CopilotStore:
                 f"prediction {prediction.prediction_id!r} already recorded"
             ) from exc
 
-    def save_prediction(self, prediction: Prediction) -> None:
-        """Append a prediction. Raises :class:`DuplicateRecordError` on an existing id."""
+    @staticmethod
+    def _insert_prediction_memory(
+        conn: sqlite3.Connection,
+        prediction: Prediction,
+        memory_digest: dict[str, Any] | None,
+    ) -> None:
+        """Persist the exact as-of memory digest the model saw (never for stub calls)."""
+        if memory_digest is None or prediction.model_slug == "stub":
+            return
+        canonical = json.dumps(memory_digest, sort_keys=True, separators=(",", ":"), default=str)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO prediction_memory (
+                prediction_id, schema_version, digest_hash, digest_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                prediction.prediction_id,
+                MEMORY_SCHEMA_VERSION,
+                memory_digest_hash(memory_digest),
+                canonical,
+                _dt(_utcnow()),
+            ),
+        )
+
+    def save_prediction(
+        self,
+        prediction: Prediction,
+        *,
+        memory_digest: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a prediction (plus optional memory-digest snapshot) atomically.
+
+        Raises :class:`DuplicateRecordError` on an existing id.
+        """
         with self._connect() as conn:
             self._insert_prediction(conn, prediction)
+            self._insert_prediction_memory(conn, prediction, memory_digest)
 
     def save_prediction_with_research_run(
         self,
         prediction: Prediction,
         run: ResearchRunRecord,
+        *,
+        memory_digest: dict[str, Any] | None = None,
     ) -> tuple[str, ResearchRunRecord]:
         """Atomically append a prediction plus its research-run audit snapshot.
 
         If the prediction already exists the snapshot is still appended with
         ``status="duplicate"``; otherwise both rows commit in one SQLite transaction so a
         crash or snapshot failure cannot leave a prediction without its evidence trail.
+        The optional memory digest snapshot is stored in ``prediction_memory`` in the same
+        transaction (stub calls are excluded).
         """
         with self._connect() as conn:
             try:
@@ -604,7 +695,24 @@ class CopilotStore:
                 update={"status": status, "prediction_id": prediction.prediction_id}
             )
             self._insert_research_run(conn, persisted)
+            self._insert_prediction_memory(conn, prediction, memory_digest)
         return status, persisted
+
+    def get_prediction_memory(self, prediction_id: str) -> dict[str, Any] | None:
+        """Return the persisted memory-digest snapshot for one prediction, if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM prediction_memory WHERE prediction_id = ?", (prediction_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "prediction_id": row["prediction_id"],
+            "schema_version": row["schema_version"],
+            "digest_hash": row["digest_hash"],
+            "digest": json.loads(row["digest_json"]),
+            "created_at": row["created_at"],
+        }
 
     @staticmethod
     def _row_to_prediction(row: sqlite3.Row) -> Prediction:
@@ -838,6 +946,129 @@ class CopilotStore:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_outcome_review(row) for row in rows]
+
+    # ------------------------------------------------------------------ #
+    # Memory cases (append-only derived case cards)
+    # ------------------------------------------------------------------ #
+    def save_memory_case(self, case: MemoryCase) -> None:
+        """Append one resolved case card; raises on an existing (prediction, horizon)."""
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO memory_cases (
+                        prediction_id, horizon_days, ticker, series, as_of_session, entry_session,
+                        exit_session, direction, confidence, deadband, realized_label, return_frac,
+                        benchmark_return, excess_return, deadband_breach, hit, failure_mode,
+                        blamed_claims, note, model_slug, payload_hash, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case.prediction_id,
+                        case.horizon_days,
+                        case.ticker,
+                        case.series,
+                        case.as_of_session.isoformat(),
+                        case.entry_session.isoformat(),
+                        case.exit_session.isoformat(),
+                        case.direction,
+                        case.confidence,
+                        case.deadband,
+                        case.realized_label,
+                        case.return_frac,
+                        case.benchmark_return,
+                        case.excess_return,
+                        int(case.deadband_breach),
+                        int(case.hit),
+                        case.failure_mode,
+                        json.dumps(case.blamed_claims),
+                        case.note,
+                        case.model_slug,
+                        case.payload_hash,
+                        _dt(case.created_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateRecordError(
+                    f"memory case ({case.prediction_id!r}, {case.horizon_days}) already recorded"
+                ) from exc
+
+    @staticmethod
+    def _row_to_memory_case(row: sqlite3.Row) -> MemoryCase:
+        return MemoryCase(
+            prediction_id=row["prediction_id"],
+            horizon_days=row["horizon_days"],
+            ticker=row["ticker"],
+            series=row["series"],
+            as_of_session=date.fromisoformat(row["as_of_session"]),
+            entry_session=date.fromisoformat(row["entry_session"]),
+            exit_session=date.fromisoformat(row["exit_session"]),
+            direction=row["direction"],
+            confidence=row["confidence"],
+            deadband=row["deadband"],
+            realized_label=row["realized_label"],
+            return_frac=row["return_frac"],
+            benchmark_return=row["benchmark_return"],
+            excess_return=row["excess_return"],
+            deadband_breach=bool(row["deadband_breach"]),
+            hit=bool(row["hit"]),
+            failure_mode=row["failure_mode"],
+            blamed_claims=json.loads(row["blamed_claims"] or "[]"),
+            note=row["note"] or "",
+            model_slug=row["model_slug"],
+            payload_hash=row["payload_hash"],
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    def list_memory_cases(
+        self,
+        *,
+        series: str | None = None,
+        horizon_days: int | None = None,
+        ticker: str | None = None,
+        as_of_session: date | None = None,
+        exclude_stub: bool = True,
+        limit: int | None = None,
+    ) -> list[MemoryCase]:
+        """Resolved case cards in chronological exit order.
+
+        When ``as_of_session`` is given, only cases whose prediction session and outcome exit
+        session are both strictly earlier than it are returned (the look-ahead guard).
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if series is not None:
+            clauses.append("series = ?")
+            params.append(series)
+        if horizon_days is not None:
+            clauses.append("horizon_days = ?")
+            params.append(int(horizon_days))
+        if ticker is not None:
+            clauses.append("ticker = ?")
+            params.append(ticker.upper())
+        if as_of_session is not None:
+            clauses.append("as_of_session < ?")
+            clauses.append("exit_session < ?")
+            params.extend([as_of_session.isoformat(), as_of_session.isoformat()])
+        if exclude_stub:
+            clauses.append("(model_slug IS NULL OR model_slug <> 'stub')")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM memory_cases {where} "
+            "ORDER BY exit_session ASC, prediction_id ASC, horizon_days ASC"
+        )
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_memory_case(row) for row in rows]
+
+    def list_memory_case_keys(self) -> set[tuple[str, int]]:
+        """Existing ``(prediction_id, horizon_days)`` keys for idempotent case syncing."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT prediction_id, horizon_days FROM memory_cases").fetchall()
+        return {(row["prediction_id"], int(row["horizon_days"])) for row in rows}
 
     # ------------------------------------------------------------------ #
     # Research-run snapshots

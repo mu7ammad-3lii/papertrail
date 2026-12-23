@@ -163,11 +163,17 @@ def resolved_pairs(
     return pairs
 
 
-def reliability_report(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str, Any]:
-    """Reliability/calibration summary for one slice of resolved ``(prediction, outcome)`` pairs."""
+def _label_str(value: object) -> str:
+    return str(value.value) if hasattr(value, "value") else str(value)
+
+
+def reliability_report_rows(
+    rows: Sequence[tuple[str, float, str]],
+) -> dict[str, Any]:
+    """Reliability summary from lightweight ``(direction, confidence, realized_label)`` rows."""
     from copilot.predict.scoring import brier_score  # local import avoids a cycle at import time
 
-    n = len(pairs)
+    n = len(rows)
     status = calibration_status(n)
     report: dict[str, Any] = {
         "n": n,
@@ -187,11 +193,11 @@ def reliability_report(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str,
     if n == 0:
         return report
 
-    hits = [1.0 if p.direction == o.label else 0.0 for p, o in pairs]
-    confidences = [float(p.confidence) for p, _ in pairs]
+    hits = [1.0 if d == label else 0.0 for d, _, label in rows]
+    confidences = [float(conf) for _, conf, _ in rows]
     accuracy = sum(hits) / n
     mean_confidence = sum(confidences) / n
-    brier = sum(brier_score(p.direction, p.confidence, o.label) for p, o in pairs) / n
+    brier = sum(brier_score(d, conf, label) for d, conf, label in rows) / n
     bins = calibration_bins(confidences, hits)
     ece = sum((b.n / n) * abs((b.accuracy or 0.0) - (b.mean_confidence or 0.0)) for b in bins)
 
@@ -207,6 +213,14 @@ def reliability_report(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str,
         }
     )
     return report
+
+
+def reliability_report(pairs: Sequence[tuple[Prediction, Outcome]]) -> dict[str, Any]:
+    """Reliability/calibration summary for one slice of resolved ``(prediction, outcome)`` pairs."""
+    rows = [
+        (_label_str(p.direction), float(p.confidence), _label_str(o.label)) for p, o in pairs
+    ]
+    return reliability_report_rows(rows)
 
 
 def _binned_map(raw: float, bins: Sequence[Mapping[str, Any]]) -> float:
@@ -296,5 +310,6 @@ __all__ = [
     "calibration_status_note",
     "next_threshold",
     "reliability_report",
+    "reliability_report_rows",
     "resolved_pairs",
 ]

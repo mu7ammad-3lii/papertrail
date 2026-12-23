@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
@@ -25,6 +26,7 @@ from copilot.predict.calibration import (
     calibration_status_note,
     next_threshold,
     reliability_report,
+    resolved_pairs,
 )
 from copilot.predict.contract import (
     HORIZON_PRIMARY_DAYS,
@@ -32,11 +34,21 @@ from copilot.predict.contract import (
     PRIMARY_SERIES,
     prediction_from_memo,
 )
-from copilot.predict.memory import build_memory_digest, memory_is_empty
+from copilot.predict.memory import (
+    build_memory_digest,
+    memory_is_empty,
+    sync_memory_cases,
+)
 from copilot.predict.scoring import compute_scorecard
 from copilot.schemas.agents import AgentMemo, EvidencePacket
-from copilot.schemas.predictions import Direction, FailureMode, Outcome, Prediction
-from copilot.storage import CopilotStore
+from copilot.schemas.predictions import (
+    MEMORY_SCHEMA_VERSION,
+    Direction,
+    FailureMode,
+    Outcome,
+    Prediction,
+)
+from copilot.storage import CopilotStore, DuplicateRecordError, memory_digest_hash
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 
@@ -468,3 +480,407 @@ def test_scorecard_carries_gate_fields() -> None:
     assert card.ece is not None
     assert card.n_required_for_calibration == N_CALIBRATION_MIN
     assert "Next gate" in card.calibration_status_note
+
+
+# --------------------------------------------------------------------------- #
+# Layer 4: indexed case memory + digest lineage
+# --------------------------------------------------------------------------- #
+def test_memory_cases_are_review_derived_and_append_only(tmp_path) -> None:
+    db = tmp_path / "cases.sqlite"
+    store = CopilotStore(db)
+    pred = make_prediction("p-case", as_of_session=date(2026, 1, 5))
+    store.save_prediction(pred)
+    outcome = make_outcome(
+        pred, Direction.DOWN, return_frac=-0.02, exit_session=date(2026, 1, 12)
+    )
+    store.save_outcome(outcome)
+
+    # No case is frozen before its deterministic post-mortem exists.
+    assert sync_memory_cases(store) == 0
+    assert store.list_memory_cases() == []
+
+    review_pending_outcomes(store, reviewed_at=NOW)
+    cases = store.list_memory_cases()
+    assert len(cases) == 1
+    case = cases[0]
+    review = store.get_outcome_review("p-case", HORIZON_PRIMARY_DAYS)
+    assert review is not None
+    assert (case.prediction_id, case.horizon_days) == ("p-case", HORIZON_PRIMARY_DAYS)
+    assert case.ticker == "AAA" and case.series == PRIMARY_SERIES
+    assert case.as_of_session == date(2026, 1, 5)
+    assert case.entry_session == date(2026, 1, 5)
+    assert case.exit_session == date(2026, 1, 12)
+    assert case.direction == Direction.UP.value
+    assert case.confidence == pytest.approx(0.7)
+    assert case.realized_label == Direction.DOWN.value
+    assert case.return_frac == pytest.approx(-0.02)
+    assert case.hit is False and case.deadband_breach is True
+    assert case.failure_mode == review.failure_mode == FailureMode.WRONG_DIRECTION.value
+    assert case.blamed_claims == review.blamed_claims
+    assert case.note == review.note
+
+    # Idempotent sync never rewrites or duplicates an existing card.
+    assert sync_memory_cases(store) == 0
+    assert len(store.list_memory_cases()) == 1
+    with pytest.raises(DuplicateRecordError):
+        store.save_memory_case(case)
+
+    conn = sqlite3.connect(db)
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("UPDATE memory_cases SET note = 'tampered' WHERE prediction_id = 'p-case'")
+        conn.rollback()
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM memory_cases WHERE prediction_id = 'p-case'")
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def _save_resolved_card(
+    store: CopilotStore,
+    prediction_id: str,
+    *,
+    ticker: str,
+    as_of_session: date,
+    label: Direction,
+    exit_session: date,
+    direction: Direction = Direction.UP,
+    confidence: float = 0.8,
+    series: str = PRIMARY_SERIES,
+    horizon_days: int = HORIZON_PRIMARY_DAYS,
+    model_slug: str | None = None,
+) -> Prediction:
+    pred = make_prediction(
+        prediction_id,
+        ticker=ticker,
+        as_of_session=as_of_session,
+        direction=direction,
+        confidence=confidence,
+        series=series,
+    )
+    if model_slug is not None:
+        pred = pred.model_copy(update={"model_slug": model_slug})
+    store.save_prediction(pred)
+    return_frac = 0.02 if label == Direction.UP else (-0.02 if label == Direction.DOWN else 0.0)
+    store.save_outcome(
+        make_outcome(
+            pred,
+            label,
+            horizon_days=horizon_days,
+            return_frac=return_frac,
+            exit_session=exit_session,
+        )
+    )
+    return pred
+
+
+def test_memory_cases_are_strictly_as_of_scoped(tmp_path) -> None:
+    store = CopilotStore(tmp_path / "pit-cases.sqlite")
+    _save_resolved_card(
+        store,
+        "p-old",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 5),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 8),
+    )
+    _save_resolved_card(
+        store,
+        "p-exit-edge",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 5),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 12),
+    )
+    _save_resolved_card(
+        store,
+        "p-entry-edge",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 12),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 13),
+    )
+    _save_resolved_card(
+        store,
+        "p-future",
+        ticker="BBB",
+        as_of_session=date(2026, 1, 5),
+        label=Direction.DOWN,
+        exit_session=date(2026, 2, 1),
+        direction=Direction.DOWN,
+    )
+    _save_resolved_card(
+        store,
+        "p-h1",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 2),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 9),
+        horizon_days=HORIZON_SECONDARY_DAYS,
+    )
+    _save_resolved_card(
+        store,
+        "p-discovery",
+        ticker="CCC",
+        as_of_session=date(2026, 1, 2),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 9),
+        series="discovery",
+    )
+    _save_resolved_card(
+        store,
+        "p-stub",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 2),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 9),
+        model_slug="stub",
+    )
+    review_pending_outcomes(store, reviewed_at=NOW)
+
+    # Both the entry session and the exit session must be strictly before as_of_session.
+    slice_1_12 = store.list_memory_cases(
+        series=PRIMARY_SERIES,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        as_of_session=date(2026, 1, 12),
+    )
+    assert [case.prediction_id for case in slice_1_12] == ["p-old"]
+
+    bbb = store.list_memory_cases(
+        series=PRIMARY_SERIES,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        ticker="bbb",
+        as_of_session=date(2026, 2, 2),
+    )
+    assert [case.prediction_id for case in bbb] == ["p-future"]
+
+    h1 = store.list_memory_cases(
+        series=PRIMARY_SERIES,
+        horizon_days=HORIZON_SECONDARY_DAYS,
+        as_of_session=date(2026, 2, 2),
+    )
+    assert [case.prediction_id for case in h1] == ["p-h1"]
+
+    discovery = store.list_memory_cases(
+        series="discovery",
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        as_of_session=date(2026, 2, 2),
+    )
+    assert [case.prediction_id for case in discovery] == ["p-discovery"]
+
+    aaa = store.list_memory_cases(
+        series=PRIMARY_SERIES,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        ticker="AAA",
+        as_of_session=date(2026, 2, 2),
+    )
+    assert [case.prediction_id for case in aaa] == ["p-old", "p-exit-edge", "p-entry-edge"]
+    assert ("p-stub", HORIZON_PRIMARY_DAYS) not in store.list_memory_case_keys()
+
+
+def test_memory_digest_reads_indexed_cases_and_matches_resolved_pairs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CopilotStore(tmp_path / "parity.sqlite")
+    _save_resolved_card(
+        store,
+        "a1",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 5),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 8),
+        confidence=0.8,
+    )
+    _save_resolved_card(
+        store,
+        "a2",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 6),
+        label=Direction.DOWN,
+        exit_session=date(2026, 1, 9),
+        confidence=0.6,
+    )
+    _save_resolved_card(
+        store,
+        "a3",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 7),
+        label=Direction.FLAT,
+        exit_session=date(2026, 1, 13),
+        confidence=0.7,
+    )
+    _save_resolved_card(
+        store,
+        "b1",
+        ticker="BBB",
+        as_of_session=date(2026, 1, 7),
+        label=Direction.DOWN,
+        exit_session=date(2026, 1, 9),
+        direction=Direction.DOWN,
+        confidence=0.9,
+    )
+    _save_resolved_card(
+        store,
+        "b2",
+        ticker="BBB",
+        as_of_session=date(2026, 1, 8),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 12),
+        direction=Direction.FLAT,
+        confidence=0.4,
+    )
+    _save_resolved_card(
+        store,
+        "future",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 19),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 21),
+        confidence=0.9,
+    )
+    _save_resolved_card(
+        store,
+        "stub",
+        ticker="AAA",
+        as_of_session=date(2026, 1, 5),
+        label=Direction.UP,
+        exit_session=date(2026, 1, 8),
+        model_slug="stub",
+    )
+    review_pending_outcomes(store, reviewed_at=NOW)
+
+    as_of = date(2026, 1, 20)
+    predictions = store.list_predictions(series=PRIMARY_SERIES)
+    outcomes = store.list_outcomes(horizon_days=HORIZON_PRIMARY_DAYS)
+    reviews = {
+        (r.prediction_id, r.horizon_days): r
+        for r in store.list_outcome_reviews(series=PRIMARY_SERIES)
+    }
+    pairs = resolved_pairs(
+        predictions,
+        outcomes,
+        series=PRIMARY_SERIES,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        as_of_session=as_of,
+    )
+    report = reliability_report(pairs)
+    assert len(pairs) == 5
+
+    def _raise(*args, **kwargs):
+        raise AssertionError("digest must not rescan raw prediction/outcome/review tables")
+
+    monkeypatch.setattr(store, "list_predictions", _raise)
+    monkeypatch.setattr(store, "list_outcomes", _raise)
+    monkeypatch.setattr(store, "list_outcome_reviews", _raise)
+
+    digest = build_memory_digest(
+        store,
+        ticker="AAA",
+        series=PRIMARY_SERIES,
+        as_of_session=as_of,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+        k=2,
+    )
+    assert digest["n_resolved"] == report["n"] == 5
+    assert digest["status"] == report["status"]
+    assert digest["series_stats"]["hit_rate"] == pytest.approx(report["accuracy"])
+    assert digest["series_stats"]["mean_confidence"] == pytest.approx(report["mean_confidence"])
+    assert digest["series_stats"]["calibration_gap"] == pytest.approx(report["calibration_gap"])
+    assert digest["series_stats"]["brier"] == pytest.approx(report["brier"])
+    assert digest["series_stats"]["bins"] == report["bins"]
+    assert digest["series_stats"]["failure_mode_counts"] == {
+        "none": 2,
+        "overconfident_direction": 1,
+        "missed_move": 1,
+        "wrong_direction": 1,
+    }
+
+    def _expected_case(pred: Prediction, outcome: Outcome) -> dict[str, object]:
+        review = reviews[(pred.prediction_id, HORIZON_PRIMARY_DAYS)]
+        return {
+            "session": pred.as_of_session.isoformat(),
+            "exit_session": outcome.exit_session.isoformat(),
+            "ticker": pred.ticker,
+            "call": pred.direction.value,
+            "confidence": round(float(pred.confidence), 3),
+            "realized": outcome.label.value,
+            "return_pct": round(outcome.return_frac * 100.0, 2),
+            "deadband_pct": round(outcome.deadband * 100.0, 2),
+            "hit": pred.direction == outcome.label,
+            "failure_mode": review.failure_mode,
+            "blamed_claims": list(review.blamed_claims),
+            "note": review.note,
+        }
+
+    aaa_pairs = sorted(
+        (pair for pair in pairs if pair[0].ticker == "AAA"),
+        key=lambda pair: (pair[1].exit_session, pair[0].prediction_id),
+    )
+    assert len(aaa_pairs) == 3
+    assert digest["recent_cases"] == [_expected_case(*pair) for pair in aaa_pairs[-2:]]
+    aaa_hits = sum(1 for p, o in aaa_pairs if p.direction == o.label) / len(aaa_pairs)
+    aaa_conf = sum(float(p.confidence) for p, _ in aaa_pairs) / len(aaa_pairs)
+    assert digest["ticker_stats"]["n"] == 3
+    assert digest["ticker_stats"]["hit_rate"] == round(aaa_hits, 4)
+    assert digest["ticker_stats"]["mean_confidence"] == round(aaa_conf, 4)
+    assert digest["ticker_stats"]["calibration_gap"] == round(aaa_hits - aaa_conf, 4)
+    assert digest["ticker_stats"]["failure_mode_counts"] == {
+        "none": 1,
+        "overconfident_direction": 1,
+        "wrong_direction": 1,
+    }
+
+    series_wide = build_memory_digest(
+        store,
+        ticker=None,
+        series=PRIMARY_SERIES,
+        as_of_session=as_of,
+        horizon_days=HORIZON_PRIMARY_DAYS,
+    )
+    assert series_wide["ticker"] is None
+    assert series_wide["ticker_stats"]["n"] == 5
+    assert len(series_wide["recent_cases"]) == 5
+    assert series_wide["recent_cases"] == [
+        _expected_case(*pair)
+        for pair in sorted(
+            pairs, key=lambda pair: (pair[1].exit_session, pair[0].prediction_id)
+        )
+    ]
+
+
+def test_prediction_memory_snapshot_stores_digest_hash_and_excludes_stubs(tmp_path) -> None:
+    db = tmp_path / "lineage.sqlite"
+    store = CopilotStore(db)
+    digest = {"available": True, "n_resolved": 2, "guidance": "be humble"}
+    store.save_prediction(make_prediction("p-mem"), memory_digest=digest)
+    snap = store.get_prediction_memory("p-mem")
+    assert snap is not None
+    assert snap["schema_version"] == MEMORY_SCHEMA_VERSION
+    assert snap["digest"] == digest
+    assert snap["digest_hash"] == memory_digest_hash(digest)
+    reordered = {"guidance": "be humble", "n_resolved": 2, "available": True}
+    assert memory_digest_hash(reordered) == snap["digest_hash"]
+    assert memory_digest_hash({**digest, "n_resolved": 3}) != snap["digest_hash"]
+    # Lineage does not alter the frozen prediction payload hash.
+    stored_pred = store.get_prediction("p-mem")
+    assert stored_pred is not None and stored_pred.payload_hash == "a" * 64
+
+    store.save_prediction(make_prediction("p-nomem"))
+    assert store.get_prediction_memory("p-nomem") is None
+    stub = make_prediction("p-stub").model_copy(update={"model_slug": "stub"})
+    store.save_prediction(stub, memory_digest=digest)
+    assert store.get_prediction_memory("p-stub") is None
+
+    conn = sqlite3.connect(db)
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "UPDATE prediction_memory SET digest_hash = 'bad' WHERE prediction_id = 'p-mem'"
+            )
+        conn.rollback()
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM prediction_memory WHERE prediction_id = 'p-mem'")
+        conn.rollback()
+    finally:
+        conn.close()

@@ -33,6 +33,7 @@ from copilot.storage import (
     DiscoveryIdeaRecord,
     DuplicateRecordError,
     ResearchRunRecord,
+    memory_digest_hash,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +149,33 @@ def test_audit_gate_recomputes_forged_failed_flag_and_records_valid_memo(tmp_pat
     run = store.list_research_runs()[0]
     assert run.status == "recorded" and run.prediction_id == prediction.prediction_id
     assert run.audit_passed is True and run.audit.passed is True
+
+
+def test_audit_gate_persists_memory_digest_snapshot(tmp_path: Path) -> None:
+    store = CopilotStore(tmp_path / "gate-memory.sqlite")
+    providers = default_providers(offline=True, settings=SETTINGS)
+    packet, memo = _packet_and_memo()
+    memo = memo.model_copy(update={"model_meta": {"model": "test-model", "cost_usd": 0.0}})
+    result = ResearchResult(
+        ticker="NVDA", as_of_date=SESSION, packet=packet, memo=memo, audit=audit_memo(memo, packet)
+    )
+    digest = {"available": False, "n_resolved": 0, "guidance": "no resolved history yet"}
+
+    status, prediction, error = _audit_gate_and_save(
+        store,
+        result,
+        series=PRIMARY_SERIES,
+        session=SESSION,
+        now=NOW,
+        providers=providers,
+        memory=digest,
+    )
+
+    assert status == "recorded" and error is None and prediction is not None
+    snapshot = store.get_prediction_memory(prediction.prediction_id)
+    assert snapshot is not None
+    assert snapshot["digest"] == digest
+    assert snapshot["digest_hash"] == memory_digest_hash(digest)
 
 
 def test_save_prediction_with_research_run_rolls_back_on_snapshot_failure(tmp_path: Path) -> None:

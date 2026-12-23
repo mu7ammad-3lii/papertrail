@@ -166,6 +166,7 @@ def persist_discovery_scan(
     market_provider: Any,
     scan_id: str,
     now_utc: datetime | None = None,
+    memory: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Save a discovery scan to ``discovery_ideas`` and queue audited ideas as predictions.
 
@@ -320,7 +321,7 @@ def persist_discovery_scan(
             )
             continue
         try:
-            store.save_prediction(prediction)
+            store.save_prediction(prediction, memory_digest=memory)
         except DuplicateRecordError:  # pragma: no cover - concurrent writer
             status = "duplicate"
         else:

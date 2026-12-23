@@ -124,6 +124,42 @@ class OutcomeReview(BaseModel):
     reviewed_at: datetime = Field(default_factory=_utcnow)
 
 
+#: Version stamped on persisted memory digest snapshots (``prediction_memory.schema_version``).
+MEMORY_SCHEMA_VERSION = 1
+
+
+class MemoryCase(BaseModel):
+    """Frozen case-memory record derived from one resolved ``(prediction, outcome)``.
+
+    Materialized from the append-only prediction/outcome/review tables so memory retrieval can
+    use one indexed as-of SQL query instead of re-reading every raw table per ticker. Stub calls
+    never enter the case store.
+    """
+
+    prediction_id: str
+    horizon_days: int
+    ticker: str
+    series: str
+    as_of_session: date
+    entry_session: date
+    exit_session: date
+    direction: str
+    confidence: float
+    deadband: float
+    realized_label: str
+    return_frac: float
+    benchmark_return: float | None = None
+    excess_return: float | None = None
+    deadband_breach: bool
+    hit: bool
+    failure_mode: str
+    blamed_claims: list[str] = Field(default_factory=list)
+    note: str = ""
+    model_slug: str | None = None
+    payload_hash: str | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class CalibrationBin(BaseModel):
     bin_low: float
     bin_high: float

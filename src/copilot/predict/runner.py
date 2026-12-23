@@ -179,6 +179,7 @@ def _audit_gate_and_save(
     trigger_news_ids: Sequence[str] = (),
     horizon_primary_days: int = HORIZON_PRIMARY_DAYS,
     horizon_secondary_days: int | None = HORIZON_SECONDARY_DAYS,
+    memory: dict[str, Any] | None = None,
 ) -> tuple[str, Prediction | None, str | None]:
     """Enforce the deterministic-audit gate, freeze the prediction, snapshot the run.
 
@@ -259,7 +260,9 @@ def _audit_gate_and_save(
         session=session,
         now=now,
     )
-    status, _ = store.save_prediction_with_research_run(prediction, run)
+    status, _ = store.save_prediction_with_research_run(
+        prediction, run, memory_digest=memory
+    )
     return status, prediction, error
 
 
@@ -361,7 +364,13 @@ def run_weekly(
             summaries.append(_summary(ticker, "error", session, error=f"{type(exc).__name__}: {exc}"))
             continue
         status, prediction, error = _audit_gate_and_save(
-            store, result, series=PRIMARY_SERIES, session=session, now=now, providers=providers
+            store,
+            result,
+            series=PRIMARY_SERIES,
+            session=session,
+            now=now,
+            providers=providers,
+            memory=memory,
         )
         if progress_callback:
             progress_callback("Saving accepted forecast" if prediction else f"Forecast not saved: {status}")
@@ -478,6 +487,7 @@ def run_events(
             now=now,
             providers=providers,
             trigger_news_ids=trigger_ids,
+            memory=memory,
         )
         summaries.append(
             _summary(

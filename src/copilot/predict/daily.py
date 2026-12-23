@@ -285,6 +285,7 @@ def _execute_daily_attempt(
         providers=providers,
         horizon_primary_days=HORIZON_DAILY_DAYS,
         horizon_secondary_days=None,
+        memory=memory,
     )
     mapped_status = status if status in {"recorded", "duplicate"} else status
     if mapped_status not in {

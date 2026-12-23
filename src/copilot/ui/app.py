@@ -1232,6 +1232,7 @@ def render_discovery_tab(db_path: str, settings) -> None:
                         candidates,
                         market_provider=mkt,
                         scan_id=scan_id,
+                        memory=memory,
                     )
                 except Exception as exc:  # noqa: BLE001 — surface scan errors cleanly
                     st.error(f"Discovery scan failed: {type(exc).__name__}: {exc}")
