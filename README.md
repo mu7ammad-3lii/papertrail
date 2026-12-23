@@ -48,7 +48,7 @@ pip install -e ".[dev]"        # or: uv pip install -e ".[dev]"
 Everything below works offline with the bundled fixtures:
 
 ```bash
-pytest                         # 211 tests, no API keys needed (addopts is already -q)
+pytest                         # 265 tests, no API keys needed (addopts is already -q)
 ruff check src tests scripts
 mypy src
 
@@ -165,6 +165,32 @@ comments is in `.env.example`):
 - **Operating peer comparison** — an on-demand curated ticker map loads same-date
   SEC annual filings and compares revenue growth and margins. Missing filings
   remain visible as unavailable.
+
+### Ownership (`ownership/`) — narrow Form 4 / 4/A
+
+- **Fetch & snapshot** — `Form4Provider` reuses the existing `EdgarClient` /
+  `EdgarProvider` stack, resolves the raw ownership XML from the filing index
+  (preferring the raw file over the rendered XSL path), and enforces
+  `acceptance_datetime <= as_of`. Each filing is cached as an immutable envelope
+  with ticker, issuer CIK, accession, form, acceptance datetime, source URL,
+  retrieval timestamp, SHA-256 and raw XML; offline fixtures replay without
+  network access. No third-party SEC parser is required at runtime.
+- **Parser** — stdlib-XML parsing for issuer, reporting owners/relationships,
+  non-derivative and derivative transactions, amounts, ownership nature and
+  footnotes; malformed/missing fields produce explicit warnings and raw values
+  are retained alongside normalized numbers.
+- **Classification & amendments** — only non-derivative open-market `P`
+  (acquired) and `S` (disposed) are signals; grants, option exercises, tax
+  withholding, gifts, conversions and derivative rows stay as context and are
+  never counted as open-market buys/sells. `resolve_form4_filings` keeps the
+  latest accepted `4/A` per issuer + owner + period and marks earlier originals/
+  amendments superseded so restatements are not double-counted.
+- **Deterministic `insider_v1` metrics** — 90-day open-market buy/sell counts
+  and values, net buy value, 30-day cluster buyer count, CEO/CFO buy value,
+  latest buy age and buy/sell value ratio, computed point-in-time from accepted
+  filings with per-metric provenance and omitted undefined metrics. This module
+  is deliberately not yet wired into `EvidencePacket`; evaluate it as research
+  before integration.
 
 ### Agents & graph (`agents/`, `graph.py`)
 

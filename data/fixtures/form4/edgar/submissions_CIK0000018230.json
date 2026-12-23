@@ -1,0 +1,31 @@
+{
+  "cik": "18230",
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0001104659-26-127088"
+      ],
+      "form": [
+        "4"
+      ],
+      "filingDate": [
+        "2026-11-13"
+      ],
+      "acceptanceDateTime": [
+        "2026-11-13T21:21:28.000Z"
+      ],
+      "reportDate": [
+        "2026-11-12"
+      ],
+      "items": [
+        ""
+      ],
+      "primaryDocument": [
+        "xslF345X06/tm2629746-1_4seq1.xml"
+      ],
+      "primaryDocDescription": [
+        "OWNERSHIP DOCUMENT"
+      ]
+    }
+  }
+}

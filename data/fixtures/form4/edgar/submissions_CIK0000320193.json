@@ -1,0 +1,39 @@
+{
+  "cik": "320193",
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0001140361-26-048649",
+        "0001140361-26-044773"
+      ],
+      "form": [
+        "4",
+        "4"
+      ],
+      "filingDate": [
+        "2026-12-17",
+        "2026-11-18"
+      ],
+      "acceptanceDateTime": [
+        "2026-12-17T23:33:55.000Z",
+        "2026-11-18T23:30:10.000Z"
+      ],
+      "reportDate": [
+        "2026-12-15",
+        "2026-11-16"
+      ],
+      "items": [
+        "",
+        ""
+      ],
+      "primaryDocument": [
+        "xslF345X06/form4.xml",
+        "xslF345X06/form4.xml"
+      ],
+      "primaryDocDescription": [
+        "FORM 4",
+        "FORM 4"
+      ]
+    }
+  }
+}

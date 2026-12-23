@@ -1,0 +1,17 @@
+{
+  "0": {
+    "cik_str": 1045810,
+    "ticker": "NVDA",
+    "title": "NVDA"
+  },
+  "1": {
+    "cik_str": 18230,
+    "ticker": "CAT",
+    "title": "CAT"
+  },
+  "2": {
+    "cik_str": 320193,
+    "ticker": "AAPL",
+    "title": "AAPL"
+  }
+}

@@ -96,6 +96,7 @@ class Filing:
     primary_document: str | None = None
     primary_doc_description: str | None = None
     url: str | None = None
+    issuer_cik: str | None = None
 
 
 @dataclass
@@ -206,6 +207,44 @@ class EdgarClient:
         stale = self._read_cache(cache_key)
         if stale is not None:
             return stale
+        raise DataUnavailableError(f"EDGAR request failed for {url}: {last_error}")
+
+    def fetch_bytes(
+        self,
+        url: str,
+        *,
+        attempts: int = 3,
+        accept: str = "application/xml,text/xml,*/*",
+    ) -> bytes:
+        """Fetch a raw EDGAR document with the client's rate limit and retry policy.
+
+        Unlike :meth:`_get_json` this does not write a cache entry; callers that
+        need provenance (Form 4 raw XML + SHA-256) own that envelope.
+        """
+        if self.offline:
+            raise DataUnavailableError(f"offline mode: no network fetch for {url}")
+        last_error = ""
+        for attempt in range(attempts):
+            wait = self.min_interval - (time.monotonic() - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                resp = self._client().get(url, headers={"Accept": accept})
+            except httpx.HTTPError as exc:
+                last_error = str(exc)
+                self._last_request = time.monotonic()
+                if attempt + 1 < attempts:
+                    time.sleep(self.retry_backoff * (attempt + 1))
+                continue
+            finally:
+                self._last_request = time.monotonic()
+            if resp.status_code >= 400:
+                last_error = f"HTTP {resp.status_code}"
+                if resp.status_code in {429, 500, 502, 503, 504} and attempt + 1 < attempts:
+                    time.sleep(self.retry_backoff * (attempt + 1))
+                    continue
+                break
+            return resp.content
         raise DataUnavailableError(f"EDGAR request failed for {url}: {last_error}")
 
     # -- endpoints -----------------------------------------------------
@@ -378,6 +417,7 @@ def _filings_from_submissions(
                 primary_document=str(recent.get("primaryDocument", [""] * n)[i] or "") or None,
                 primary_doc_description=str(recent.get("primaryDocDescription", [""] * n)[i] or "") or None,
                 url=SEC_ARCHIVE_URL.format(cik_int=int(cik), acc_nodash=acc_nodash, accession=acc),
+                issuer_cik=cik.zfill(10),
             )
         )
     return out
